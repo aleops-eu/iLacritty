@@ -270,6 +270,11 @@ impl WindowContext {
             display.size_info.columns()
         );
 
+        let mut display = display;
+        if config.window.padding_top(display.window.scale_factor as f32) > 0. {
+            display.pending_update.dirty = true;
+        }
+
         let pane = Pane::spawn(
             0,
             display.size_info,
@@ -348,6 +353,7 @@ impl WindowContext {
         // Update display if either padding options or resize increments were changed.
         let window_config = &old_config.window;
         if window_config.padding(1.) != self.config.window.padding(1.)
+            || window_config.padding_top(1.) != self.config.window.padding_top(1.)
             || window_config.dynamic_padding != self.config.window.dynamic_padding
             || window_config.resize_increments != self.config.window.resize_increments
         {
@@ -698,16 +704,16 @@ impl WindowContext {
                     return None;
                 }
 
-                if !self.display.multi_pane {
+                let Some(rect) = self.display.pane_rect else {
                     return Some(WinitEvent::WindowEvent {
                         window_id,
                         event: WindowEvent::CursorMoved { device_id, position },
                     });
-                }
+                };
 
                 let buttons_released = self.mouse.left_button_state == ElementState::Released
                     && self.mouse.right_button_state == ElementState::Released;
-                if buttons_released {
+                if buttons_released && self.display.multi_pane {
                     match self.divider_at(position).map(Divider::is_vertical) {
                         Some(vertical) => {
                             let icon = if vertical {
@@ -727,7 +733,6 @@ impl WindowContext {
                     }
                 }
 
-                let rect = self.active_rect();
                 let position =
                     PhysicalPosition::new(position.x - rect.x as f64, position.y - rect.y as f64);
                 WindowEvent::CursorMoved { device_id, position }
@@ -1003,14 +1008,19 @@ impl WindowContext {
             size_info.cell_height() + 2. * padding.1,
         );
 
-        let area = PaneRect::new(0., 0., width, height);
+        let top = self.config.window.padding_top(scale_factor).min(height / 2.);
+        let area = PaneRect::new(0., top, width, height - top);
         let result = self.layout.compute(area, divider, min_size);
         self.pane_rects = result.panes;
         self.dividers = result.dividers;
 
         let single = self.layout.is_single() || self.zoomed;
         self.display.multi_pane = !single;
-        self.display.pane_rect = if single { None } else { Some(self.active_rect()) };
+        self.display.pane_rect = match (single, top > 0.) {
+            (true, false) => None,
+            (true, true) => Some(area),
+            (false, _) => Some(self.active_rect()),
+        };
     }
 
     fn resize_inactive_panes(&mut self) {

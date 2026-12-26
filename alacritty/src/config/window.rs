@@ -57,6 +57,8 @@ pub struct WindowConfig {
     /// Pixel padding.
     padding: Delta<u16>,
 
+    padding_top: u16,
+
     /// Initial dimensions.
     dimensions: Dimensions,
 
@@ -74,6 +76,7 @@ impl Default for WindowConfig {
             blur: Default::default(),
             embed: Default::default(),
             padding: Default::default(),
+            padding_top: Default::default(),
             opacity: Default::default(),
             position: Default::default(),
             identity: Default::default(),
@@ -117,6 +120,11 @@ impl WindowConfig {
         } else {
             None
         }
+    }
+
+    #[inline]
+    pub fn padding_top(&self, scale_factor: f32) -> f32 {
+        (f32::from(self.padding_top) * scale_factor).floor()
     }
 
     #[inline]
