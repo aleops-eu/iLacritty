@@ -466,7 +466,7 @@ impl RectShaderProgram {
         let underline_position = metrics.descent.abs() - metrics.underline_position.abs();
 
         let viewport_height = size_info.height() - size_info.padding_y();
-        let padding_y = viewport_height
+        let padding_y = size_info.gl_y() + viewport_height
             - (viewport_height / size_info.cell_height()).floor() * size_info.cell_height();
 
         unsafe {
@@ -480,7 +480,7 @@ impl RectShaderProgram {
                 gl::Uniform1f(u_padding_y, padding_y);
             }
             if let Some(u_padding_x) = self.u_padding_x {
-                gl::Uniform1f(u_padding_x, size_info.padding_x());
+                gl::Uniform1f(u_padding_x, size_info.x() + size_info.padding_x());
             }
             if let Some(u_underline_position) = self.u_underline_position {
                 gl::Uniform1f(u_underline_position, underline_position);

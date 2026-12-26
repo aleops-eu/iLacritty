@@ -30,6 +30,7 @@ use crate::config::debug::Debug;
 use crate::config::font::Font;
 use crate::config::general::General;
 use crate::config::mouse::Mouse;
+use crate::config::panes::PanesConfig;
 use crate::config::scrolling::Scrolling;
 use crate::config::selection::Selection;
 use crate::config::terminal::Terminal;
@@ -53,6 +54,8 @@ pub struct UiConfig {
 
     /// Cursor configuration.
     pub cursor: Cursor,
+
+    pub panes: PanesConfig,
 
     /// Selection configuration.
     pub selection: Selection,

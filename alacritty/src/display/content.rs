@@ -44,15 +44,51 @@ impl<'a> RenderableContent<'a> {
         term: &'a Term<T>,
         search_state: &'a mut SearchState,
     ) -> Self {
+        if display.hint_state.active() {
+            display.hint_state.update_matches(term);
+        }
+        let display: &'a Display = display;
+        let hint = display.hint_state.active().then(|| Hint::from(&display.hint_state));
+        let cursor_hidden = display.cursor_hidden || display.ime.preedit().is_some();
+
+        Self::build(
+            config,
+            &display.colors,
+            &display.size_info,
+            term,
+            search_state,
+            cursor_hidden,
+            hint,
+        )
+    }
+
+    pub fn new_inactive<T: EventListener>(
+        config: &'a UiConfig,
+        colors: &'a List,
+        size: &'a SizeInfo,
+        term: &'a Term<T>,
+        search_state: &'a mut SearchState,
+    ) -> Self {
+        Self::build(config, colors, size, term, search_state, false, None)
+    }
+
+    fn build<T: EventListener>(
+        config: &'a UiConfig,
+        colors: &'a List,
+        size: &'a SizeInfo,
+        term: &'a Term<T>,
+        search_state: &'a mut SearchState,
+        cursor_hidden: bool,
+        hint: Option<Hint<'a>>,
+    ) -> Self {
         let search = search_state.dfas().map(|dfas| HintMatches::visible_regex_matches(term, dfas));
         let focused_match = search_state.focused_match();
         let terminal_content = term.renderable_content();
 
         // Find terminal cursor shape.
         let cursor_shape = if terminal_content.cursor.shape == CursorShape::Hidden
-            || display.cursor_hidden
+            || cursor_hidden
             || search_state.regex().is_some()
-            || display.ime.preedit().is_some()
         {
             CursorShape::Hidden
         } else if !term.is_focused && config.cursor.unfocused_hollow {
@@ -66,16 +102,9 @@ impl<'a> RenderableContent<'a> {
         let display_offset = terminal_content.display_offset;
         let cursor_point = term::point_to_viewport(display_offset, cursor_point).unwrap();
 
-        let hint = if display.hint_state.active() {
-            display.hint_state.update_matches(term);
-            Some(Hint::from(&display.hint_state))
-        } else {
-            None
-        };
-
         Self {
-            colors: &display.colors,
-            size: &display.size_info,
+            colors,
+            size,
             cursor: RenderableCursor::new_hidden(),
             terminal_content,
             focused_match,

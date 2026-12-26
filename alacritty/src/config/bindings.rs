@@ -247,6 +247,38 @@ pub enum Action {
     /// Start a backward buffer search.
     SearchBackward,
 
+    SplitRight,
+
+    SplitDown,
+
+    SplitLeft,
+
+    SplitUp,
+
+    FocusNextPane,
+
+    FocusPreviousPane,
+
+    FocusPaneLeft,
+
+    FocusPaneRight,
+
+    FocusPaneUp,
+
+    FocusPaneDown,
+
+    ResizePaneLeft,
+
+    ResizePaneRight,
+
+    ResizePaneUp,
+
+    ResizePaneDown,
+
+    EqualizePanes,
+
+    TogglePaneZoom,
+
     /// No action.
     None,
 }
@@ -615,6 +647,20 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "w",    ModifiersState::SUPER;                                         Action::Quit;
         "f",    ModifiersState::SUPER, ~BindingMode::SEARCH;                   Action::SearchForward;
         "b",    ModifiersState::SUPER, ~BindingMode::SEARCH;                   Action::SearchBackward;
+        "d",    ModifiersState::SUPER;                                         Action::SplitRight;
+        "d",    ModifiersState::SUPER | ModifiersState::SHIFT;                 Action::SplitDown;
+        "[",    ModifiersState::SUPER;                                         Action::FocusPreviousPane;
+        "]",    ModifiersState::SUPER;                                         Action::FocusNextPane;
+        ArrowLeft,  ModifiersState::SUPER | ModifiersState::ALT;               Action::FocusPaneLeft;
+        ArrowRight, ModifiersState::SUPER | ModifiersState::ALT;               Action::FocusPaneRight;
+        ArrowUp,    ModifiersState::SUPER | ModifiersState::ALT;               Action::FocusPaneUp;
+        ArrowDown,  ModifiersState::SUPER | ModifiersState::ALT;               Action::FocusPaneDown;
+        ArrowLeft,  ModifiersState::SUPER | ModifiersState::CONTROL;           Action::ResizePaneLeft;
+        ArrowRight, ModifiersState::SUPER | ModifiersState::CONTROL;           Action::ResizePaneRight;
+        ArrowUp,    ModifiersState::SUPER | ModifiersState::CONTROL;           Action::ResizePaneUp;
+        ArrowDown,  ModifiersState::SUPER | ModifiersState::CONTROL;           Action::ResizePaneDown;
+        "=",    ModifiersState::SUPER | ModifiersState::CONTROL;               Action::EqualizePanes;
+        Enter,  ModifiersState::SUPER | ModifiersState::SHIFT;                 Action::TogglePaneZoom;
         "+" => KeyLocation::Numpad, ModifiersState::SUPER;                     Action::IncreaseFontSize;
         "-" => KeyLocation::Numpad, ModifiersState::SUPER;                     Action::DecreaseFontSize;
     )

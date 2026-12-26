@@ -48,6 +48,7 @@ use crate::event::{
     ClickState, Event, EventType, InlineSearchState, Mouse, TouchPurpose, TouchZoom,
 };
 use crate::message_bar::{self, Message};
+use crate::panes::{PaneAction, PaneDirection};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
 pub mod keyboard;
@@ -137,6 +138,7 @@ pub trait ActionContext<T: EventListener> {
     fn expand_selection(&mut self) {}
     fn semantic_word(&self, point: Point) -> String;
     fn on_terminal_input_start(&mut self) {}
+    fn pane_action(&mut self, _action: PaneAction) {}
     fn paste(&mut self, _text: &str, _bracketed: bool) {}
     fn spawn_daemon<I, S>(&self, _program: &str, _args: I)
     where
@@ -320,6 +322,22 @@ impl<T: EventListener> Execute<T> for Action {
             Action::Mouse(MouseAction::ExpandSelection) => ctx.expand_selection(),
             Action::SearchForward => ctx.start_search(Direction::Right),
             Action::SearchBackward => ctx.start_search(Direction::Left),
+            Action::SplitRight => ctx.pane_action(PaneAction::Split(PaneDirection::Right)),
+            Action::SplitDown => ctx.pane_action(PaneAction::Split(PaneDirection::Down)),
+            Action::SplitLeft => ctx.pane_action(PaneAction::Split(PaneDirection::Left)),
+            Action::SplitUp => ctx.pane_action(PaneAction::Split(PaneDirection::Up)),
+            Action::FocusNextPane => ctx.pane_action(PaneAction::FocusNext),
+            Action::FocusPreviousPane => ctx.pane_action(PaneAction::FocusPrevious),
+            Action::FocusPaneLeft => ctx.pane_action(PaneAction::Focus(PaneDirection::Left)),
+            Action::FocusPaneRight => ctx.pane_action(PaneAction::Focus(PaneDirection::Right)),
+            Action::FocusPaneUp => ctx.pane_action(PaneAction::Focus(PaneDirection::Up)),
+            Action::FocusPaneDown => ctx.pane_action(PaneAction::Focus(PaneDirection::Down)),
+            Action::ResizePaneLeft => ctx.pane_action(PaneAction::Resize(PaneDirection::Left)),
+            Action::ResizePaneRight => ctx.pane_action(PaneAction::Resize(PaneDirection::Right)),
+            Action::ResizePaneUp => ctx.pane_action(PaneAction::Resize(PaneDirection::Up)),
+            Action::ResizePaneDown => ctx.pane_action(PaneAction::Resize(PaneDirection::Down)),
+            Action::EqualizePanes => ctx.pane_action(PaneAction::Equalize),
+            Action::TogglePaneZoom => ctx.pane_action(PaneAction::ToggleZoom),
             Action::Copy => ctx.copy_selection(ClipboardType::Clipboard),
             #[cfg(not(any(target_os = "macos", windows)))]
             Action::CopySelection => ctx.copy_selection(ClipboardType::Selection),

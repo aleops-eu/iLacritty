@@ -52,6 +52,7 @@ use crate::display::meter::Meter;
 use crate::display::window::Window;
 use crate::event::{Event, EventType, Mouse, SearchState};
 use crate::message_bar::{MessageBuffer, MessageType};
+use crate::panes::PaneRect;
 use crate::renderer::rects::{RenderLine, RenderLines, RenderRect};
 use crate::renderer::{self, GlyphCache, Renderer, platform};
 use crate::scheduler::{Scheduler, TimerId, Topic};
@@ -166,6 +167,15 @@ pub struct SizeInfo<T = f32> {
 
     /// Number of columns in the viewport.
     columns: usize,
+
+    #[serde(default)]
+    x: T,
+
+    #[serde(default)]
+    y: T,
+
+    #[serde(default)]
+    window_height: T,
 }
 
 impl From<SizeInfo<f32>> for SizeInfo<u32> {
@@ -179,6 +189,9 @@ impl From<SizeInfo<f32>> for SizeInfo<u32> {
             padding_y: size_info.padding_y as u32,
             screen_lines: size_info.screen_lines,
             columns: size_info.columns,
+            x: size_info.x as u32,
+            y: size_info.y as u32,
+            window_height: size_info.window_height as u32,
         }
     }
 }
@@ -224,6 +237,21 @@ impl<T: Clone + Copy> SizeInfo<T> {
     pub fn padding_y(&self) -> T {
         self.padding_y
     }
+
+    #[inline]
+    pub fn x(&self) -> T {
+        self.x
+    }
+
+    #[inline]
+    pub fn y(&self) -> T {
+        self.y
+    }
+
+    #[inline]
+    pub fn window_height(&self) -> T {
+        self.window_height
+    }
 }
 
 impl SizeInfo<f32> {
@@ -257,7 +285,40 @@ impl SizeInfo<f32> {
             padding_y: padding_y.floor(),
             screen_lines,
             columns,
+            x: 0.,
+            y: 0.,
+            window_height: height,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_pane(
+        rect: PaneRect,
+        window_height: f32,
+        cell_width: f32,
+        cell_height: f32,
+        padding_x: f32,
+        padding_y: f32,
+        dynamic_padding: bool,
+    ) -> SizeInfo {
+        let mut size_info = Self::new(
+            rect.width,
+            rect.height,
+            cell_width,
+            cell_height,
+            padding_x,
+            padding_y,
+            dynamic_padding,
+        );
+        size_info.x = rect.x;
+        size_info.y = rect.y;
+        size_info.window_height = window_height;
+        size_info
+    }
+
+    #[inline]
+    pub fn gl_y(&self) -> f32 {
+        self.window_height - self.y - self.height
     }
 
     #[inline]
@@ -338,6 +399,12 @@ impl DisplayUpdate {
     }
 }
 
+pub struct InactivePane<'a, T> {
+    pub terminal: MutexGuard<'a, Term<T>>,
+    pub size_info: SizeInfo,
+    pub search_state: &'a mut SearchState,
+}
+
 /// The display wraps a window, font rasterizer, and GPU renderer.
 pub struct Display {
     pub window: Window,
@@ -384,6 +451,14 @@ pub struct Display {
 
     /// Font size used by the window.
     pub font_size: FontSize,
+
+    pub window_width: f32,
+
+    pub window_height: f32,
+
+    pub pane_rect: Option<PaneRect>,
+
+    pub multi_pane: bool,
 
     // Mouse point position when highlighting hints.
     hint_mouse_point: Option<Point>,
@@ -528,6 +603,10 @@ impl Display {
             hint_state,
             size_info,
             font_size,
+            window_width: viewport_size.width as f32,
+            window_height: viewport_size.height as f32,
+            pane_rect: None,
+            multi_pane: false,
             window,
             pending_renderer_update: Default::default(),
             vi_highlighted_hint_age: Default::default(),
@@ -610,7 +689,8 @@ impl Display {
             #[cfg(not(any(target_os = "macos", windows)))]
             (Surface::Egl(surface), PossiblyCurrentContext::Egl(context))
                 if matches!(self.raw_window_handle, RawWindowHandle::Wayland(_))
-                    && !self.damage_tracker.debug =>
+                    && !self.damage_tracker.debug
+                    && !self.multi_pane =>
             {
                 let damage = self.damage_tracker.shape_frame_damage(self.size_info.into());
                 surface.swap_buffers_with_damage(context, &damage)
@@ -681,23 +761,37 @@ impl Display {
             self.damage_tracker.frame().mark_fully_damaged();
         }
 
-        let (mut width, mut height) = (self.size_info.width(), self.size_info.height());
+        let (mut width, mut height) = (self.window_width, self.window_height);
         if let Some(dimensions) = pending_update.dimensions() {
             width = dimensions.width as f32;
             height = dimensions.height as f32;
         }
+        let window_resized = width != self.window_width || height != self.window_height;
+        self.window_width = width;
+        self.window_height = height;
 
         let padding = config.window.padding(self.window.scale_factor as f32);
 
-        let mut new_size = SizeInfo::new(
-            width,
-            height,
-            cell_width,
-            cell_height,
-            padding.0,
-            padding.1,
-            config.window.dynamic_padding,
-        );
+        let mut new_size = match self.pane_rect {
+            Some(rect) => SizeInfo::new_pane(
+                rect,
+                height,
+                cell_width,
+                cell_height,
+                padding.0,
+                padding.1,
+                config.window.dynamic_padding,
+            ),
+            None => SizeInfo::new(
+                width,
+                height,
+                cell_width,
+                cell_height,
+                padding.0,
+                padding.1,
+                config.window.dynamic_padding,
+            ),
+        };
 
         // Update number of column/lines in the viewport.
         let search_active = search_state.history_index.is_some();
@@ -725,7 +819,7 @@ impl Display {
         }
 
         // Check if dimensions have changed.
-        if new_size != self.size_info {
+        if new_size != self.size_info || window_resized {
             // Queue renderer update.
             let renderer_update = self.pending_renderer_update.get_or_insert(Default::default());
             renderer_update.resize = true;
@@ -749,8 +843,8 @@ impl Display {
 
         // Resize renderer.
         if renderer_update.resize {
-            let width = NonZeroU32::new(self.size_info.width() as u32).unwrap();
-            let height = NonZeroU32::new(self.size_info.height() as u32).unwrap();
+            let width = NonZeroU32::new(self.window_width as u32).unwrap();
+            let height = NonZeroU32::new(self.window_height as u32).unwrap();
             self.surface.resize(&self.context, width, height);
         }
 
@@ -772,6 +866,7 @@ impl Display {
     /// A reference to Term whose state is being drawn must be provided.
     ///
     /// This call may block if vsync is enabled.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw<T: EventListener>(
         &mut self,
         mut terminal: MutexGuard<'_, Term<T>>,
@@ -779,6 +874,8 @@ impl Display {
         message_buffer: &MessageBuffer,
         config: &UiConfig,
         search_state: &mut SearchState,
+        inactive_panes: Vec<InactivePane<'_, T>>,
+        overlay_rects: Vec<RenderRect>,
     ) {
         // Collect renderable content before the terminal is dropped.
         let mut content = RenderableContent::new(config, self, &terminal, search_state);
@@ -821,7 +918,8 @@ impl Display {
 
         let requires_full_damage = self.visual_bell.intensity() != 0.
             || self.hint_state.active()
-            || search_state.regex().is_some();
+            || search_state.regex().is_some()
+            || self.multi_pane;
         if requires_full_damage {
             self.damage_tracker.frame().mark_fully_damaged();
             self.damage_tracker.next_frame().mark_fully_damaged();
@@ -836,6 +934,14 @@ impl Display {
         self.make_current();
 
         self.renderer.clear(background_color, config.window_opacity());
+
+        for pane in inactive_panes {
+            self.draw_inactive_pane(pane, config);
+        }
+        if self.multi_pane {
+            self.renderer.resize(&size_info);
+        }
+
         let mut lines = RenderLines::new();
 
         // Optimize loop hint comparator.
@@ -1016,6 +1122,20 @@ impl Display {
             self.draw_hyperlink_preview(config, cursor_point, display_offset);
         }
 
+        if !overlay_rects.is_empty() {
+            let window_size = SizeInfo::new(
+                self.window_width,
+                self.window_height,
+                size_info.cell_width(),
+                size_info.cell_height(),
+                0.,
+                0.,
+                false,
+            );
+            self.renderer.draw_rects(&window_size, &metrics, overlay_rects);
+            self.renderer.set_viewport(&size_info);
+        }
+
         // Notify winit that we're about to present.
         self.window.pre_present_notify();
 
@@ -1044,6 +1164,54 @@ impl Display {
         }
 
         self.damage_tracker.swap_damage();
+    }
+
+    fn draw_inactive_pane<T: EventListener>(&mut self, pane: InactivePane<'_, T>, config: &UiConfig) {
+        let size_info = pane.size_info;
+        let terminal = pane.terminal;
+
+        let mut content = RenderableContent::new_inactive(
+            config,
+            &self.colors,
+            &size_info,
+            &terminal,
+            pane.search_state,
+        );
+        let mut grid_cells = Vec::new();
+        for cell in &mut content {
+            grid_cells.push(cell);
+        }
+        let background_color = content.color(NamedColor::Background as usize);
+        let cursor = content.cursor();
+        drop(terminal);
+
+        let metrics = self.glyph_cache.font_metrics();
+        self.renderer.resize(&size_info);
+
+        let mut lines = RenderLines::new();
+        let cells = grid_cells.into_iter().map(|cell| {
+            lines.update(&cell);
+            cell
+        });
+        self.renderer.draw_cells(&size_info, &mut self.glyph_cache, cells);
+
+        let mut rects = lines.rects(&metrics, &size_info);
+        rects.extend(cursor.rects(&size_info, config.cursor.thickness()));
+
+        let dim_alpha = 1. - config.panes.unfocused_opacity.as_f32();
+        if dim_alpha > 0. {
+            let fill = config.panes.unfocused_fill.unwrap_or(background_color);
+            rects.push(RenderRect::new(
+                0.,
+                0.,
+                size_info.width(),
+                size_info.height(),
+                fill,
+                dim_alpha,
+            ));
+        }
+
+        self.renderer.draw_rects(&size_info, &metrics, rects);
     }
 
     /// Update to a new configuration.

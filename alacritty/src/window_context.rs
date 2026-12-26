@@ -16,33 +16,114 @@ use glutin::display::GetGlDisplay;
 use glutin::platform::x11::X11GlConfigExt;
 use log::info;
 use serde_json as json;
-use winit::event::{Event as WinitEvent, Modifiers, WindowEvent};
+use log::error;
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, Event as WinitEvent, Modifiers, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::raw_window_handle::HasDisplayHandle;
-use winit::window::WindowId;
+use winit::window::{CursorIcon, WindowId};
 
-use alacritty_terminal::event::Event as TerminalEvent;
+use alacritty_terminal::event::{Event as TerminalEvent, Notify, OnResize};
 use alacritty_terminal::event_loop::{EventLoop as PtyEventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Direction;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Term, TermMode};
-use alacritty_terminal::tty;
+#[cfg(not(windows))]
+use alacritty_terminal::tty::foreground_process_path;
+use alacritty_terminal::tty::{self, Options as PtyOptions};
 
 use crate::cli::{ParsedOptions, WindowOptions};
 use crate::clipboard::Clipboard;
 use crate::config::UiConfig;
-use crate::display::Display;
 use crate::display::window::Window;
+use crate::display::{Display, InactivePane, SizeInfo};
 use crate::event::{
-    ActionContext, Event, EventProxy, InlineSearchState, Mouse, SearchState, TouchPurpose,
+    ActionContext, Event, EventProxy, EventType, InlineSearchState, Mouse, SearchState,
+    TouchPurpose,
 };
 #[cfg(unix)]
 use crate::logging::LOG_TARGET_IPC_CONFIG;
 use crate::message_bar::MessageBuffer;
+use crate::panes::{Divider, Layout, PaneAction, PaneId, PaneRect};
+use crate::renderer::rects::RenderRect;
 use crate::scheduler::Scheduler;
 use crate::{input, renderer};
+
+const PANE_RESIZE_STEP: f32 = 0.03;
+
+struct Pane {
+    id: PaneId,
+    terminal: Arc<FairMutex<Term<EventProxy>>>,
+    notifier: Notifier,
+    #[cfg(not(windows))]
+    master_fd: RawFd,
+    #[cfg(not(windows))]
+    shell_pid: u32,
+    search_state: SearchState,
+    inline_search_state: InlineSearchState,
+    size_info: SizeInfo,
+    title: Option<String>,
+}
+
+impl Pane {
+    fn spawn(
+        id: PaneId,
+        size_info: SizeInfo,
+        config: &UiConfig,
+        pty_config: &PtyOptions,
+        proxy: EventLoopProxy<Event>,
+        window_id: WindowId,
+    ) -> Result<Self, Box<dyn Error>> {
+        let event_proxy = EventProxy::new(proxy, window_id, id);
+
+        let terminal = Term::new(config.term_options(), &size_info, event_proxy.clone());
+        let terminal = Arc::new(FairMutex::new(terminal));
+
+        let pty = tty::new(pty_config, size_info.into(), window_id.into())?;
+
+        #[cfg(not(windows))]
+        let master_fd = pty.file().as_raw_fd();
+        #[cfg(not(windows))]
+        let shell_pid = pty.child().id();
+
+        let event_loop = PtyEventLoop::new(
+            Arc::clone(&terminal),
+            event_proxy.clone(),
+            pty,
+            pty_config.drain_on_exit,
+            config.debug.ref_test,
+        )?;
+
+        let loop_tx = event_loop.channel();
+        let _io_thread = event_loop.spawn();
+
+        if config.cursor.style().blinking {
+            event_proxy.send_event(TerminalEvent::CursorBlinkingChange.into());
+        }
+
+        Ok(Self {
+            id,
+            terminal,
+            notifier: Notifier(loop_tx),
+            #[cfg(not(windows))]
+            master_fd,
+            #[cfg(not(windows))]
+            shell_pid,
+            search_state: Default::default(),
+            inline_search_state: Default::default(),
+            size_info,
+            title: None,
+        })
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        let _ = self.notifier.0.send(Msg::Shutdown);
+    }
+}
 
 /// Event context for one individual Alacritty window.
 pub struct WindowContext {
@@ -50,21 +131,27 @@ pub struct WindowContext {
     pub display: Display,
     pub dirty: bool,
     event_queue: Vec<WinitEvent<Event>>,
-    terminal: Arc<FairMutex<Term<EventProxy>>>,
+    panes: Vec<Pane>,
+    active: usize,
+    layout: Layout,
+    zoomed: bool,
+    next_pane_id: PaneId,
+    pane_rects: Vec<(PaneId, PaneRect)>,
+    dividers: Vec<Divider>,
+    pane_request: Option<PaneAction>,
+    window_focused: bool,
+    cursor_window_position: PhysicalPosition<f64>,
+    divider_drag: Option<Divider>,
+    hovered_divider: bool,
+    swallow_release: bool,
+    proxy: EventLoopProxy<Event>,
     cursor_blink_timed_out: bool,
     prev_bell_cmd: Option<Instant>,
     modifiers: Modifiers,
-    inline_search_state: InlineSearchState,
-    search_state: SearchState,
-    notifier: Notifier,
     mouse: Mouse,
     touch: TouchPurpose,
     occluded: bool,
     preserve_title: bool,
-    #[cfg(not(windows))]
-    master_fd: RawFd,
-    #[cfg(not(windows))]
-    shell_pid: u32,
     window_config: ParsedOptions,
     config: Rc<UiConfig>,
 }
@@ -183,71 +270,37 @@ impl WindowContext {
             display.size_info.columns()
         );
 
-        let event_proxy = EventProxy::new(proxy, display.window.id());
-
-        // Create the terminal.
-        //
-        // This object contains all of the state about what's being displayed. It's
-        // wrapped in a clonable mutex since both the I/O loop and display need to
-        // access it.
-        let terminal = Term::new(config.term_options(), &display.size_info, event_proxy.clone());
-        let terminal = Arc::new(FairMutex::new(terminal));
-
-        // Create the PTY.
-        //
-        // The PTY forks a process to run the shell on the slave side of the
-        // pseudoterminal. A file descriptor for the master side is retained for
-        // reading/writing to the shell.
-        let pty = tty::new(&pty_config, display.size_info.into(), display.window.id().into())?;
-
-        #[cfg(not(windows))]
-        let master_fd = pty.file().as_raw_fd();
-        #[cfg(not(windows))]
-        let shell_pid = pty.child().id();
-
-        // Create the pseudoterminal I/O loop.
-        //
-        // PTY I/O is ran on another thread as to not occupy cycles used by the
-        // renderer and input processing. Note that access to the terminal state is
-        // synchronized since the I/O loop updates the state, and the display
-        // consumes it periodically.
-        let event_loop = PtyEventLoop::new(
-            Arc::clone(&terminal),
-            event_proxy.clone(),
-            pty,
-            pty_config.drain_on_exit,
-            config.debug.ref_test,
+        let pane = Pane::spawn(
+            0,
+            display.size_info,
+            &config,
+            &pty_config,
+            proxy.clone(),
+            display.window.id(),
         )?;
 
-        // The event loop channel allows write requests from the event processor
-        // to be sent to the pty loop and ultimately written to the pty.
-        let loop_tx = event_loop.channel();
-
-        // Kick off the I/O thread.
-        let _io_thread = event_loop.spawn();
-
-        // Start cursor blinking, in case `Focused` isn't sent on startup.
-        if config.cursor.style().blinking {
-            event_proxy.send_event(TerminalEvent::CursorBlinkingChange.into());
-        }
-
-        // Create context for the Alacritty window.
         Ok(WindowContext {
             preserve_title,
-            terminal,
             display,
-            #[cfg(not(windows))]
-            master_fd,
-            #[cfg(not(windows))]
-            shell_pid,
             config,
-            notifier: Notifier(loop_tx),
+            panes: vec![pane],
+            active: 0,
+            layout: Layout::new(0),
+            zoomed: false,
+            next_pane_id: 1,
+            pane_rects: Default::default(),
+            dividers: Default::default(),
+            pane_request: None,
+            window_focused: true,
+            cursor_window_position: Default::default(),
+            divider_drag: None,
+            hovered_divider: false,
+            swallow_release: false,
+            proxy,
             cursor_blink_timed_out: Default::default(),
             prev_bell_cmd: Default::default(),
-            inline_search_state: Default::default(),
             message_buffer: Default::default(),
             window_config: Default::default(),
-            search_state: Default::default(),
             event_queue: Default::default(),
             modifiers: Default::default(),
             occluded: Default::default(),
@@ -265,7 +318,13 @@ impl WindowContext {
         self.config = self.window_config.override_config_rc(self.config.clone());
 
         self.display.update_config(&self.config);
-        self.terminal.lock().set_options(self.config.term_options());
+        for pane in &self.panes {
+            pane.terminal.lock().set_options(self.config.term_options());
+        }
+
+        if old_config.panes != self.config.panes {
+            self.display.pending_update.dirty = true;
+        }
 
         // Reload cursor if its thickness has changed.
         if (old_config.cursor.thickness() - self.config.cursor.thickness()).abs() > f32::EPSILON {
@@ -386,14 +445,50 @@ impl WindowContext {
             }
         }
 
-        // Redraw the window.
-        let terminal = self.terminal.lock();
+        let multi_pane = self.display.multi_pane;
+        let active = self.active;
+        let mut active_pane = None;
+        let mut inactive_panes = Vec::new();
+        for (index, pane) in self.panes.iter_mut().enumerate() {
+            let Pane { terminal, search_state, size_info, .. } = pane;
+            if index == active {
+                active_pane = Some((terminal.lock(), search_state));
+            } else if multi_pane {
+                inactive_panes.push(InactivePane {
+                    terminal: terminal.lock(),
+                    size_info: *size_info,
+                    search_state,
+                });
+            }
+        }
+
+        let overlay_rects = if multi_pane {
+            let color = self
+                .config
+                .panes
+                .divider_color
+                .unwrap_or(self.config.colors.primary.foreground);
+            let alpha = if self.config.panes.divider_color.is_some() { 1. } else { 0.25 };
+            self.dividers
+                .iter()
+                .map(|divider| {
+                    let rect = divider.rect;
+                    RenderRect::new(rect.x, rect.y, rect.width, rect.height, color, alpha)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let (terminal, search_state) = active_pane.expect("active pane");
         self.display.draw(
             terminal,
             scheduler,
             &self.message_buffer,
             &self.config,
-            &mut self.search_state,
+            search_state,
+            inactive_panes,
+            overlay_rects,
         );
     }
 
@@ -406,6 +501,9 @@ impl WindowContext {
         scheduler: &mut Scheduler,
         event: WinitEvent<Event>,
     ) {
+        let is_redraw =
+            matches!(event, WinitEvent::WindowEvent { event: WindowEvent::RedrawRequested, .. });
+
         match event {
             WinitEvent::AboutToWait
             | WinitEvent::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
@@ -417,62 +515,81 @@ impl WindowContext {
                 // Continue to process all pending events.
             },
             event => {
-                self.event_queue.push(event);
+                if let Some(event) = self.preprocess_event(event) {
+                    self.event_queue.push(event);
+                }
                 return;
             },
         }
 
-        let mut terminal = self.terminal.lock();
+        let old_is_searching = self.panes[self.active].search_state.history_index.is_some();
 
-        let old_is_searching = self.search_state.history_index.is_some();
+        for event in mem::take(&mut self.event_queue) {
+            let target = match &event {
+                WinitEvent::UserEvent(user_event) => match user_event.payload() {
+                    EventType::FocusPane(pane_id) => {
+                        self.focus_pane(*pane_id);
+                        continue;
+                    },
+                    EventType::Terminal(terminal_event) => {
+                        let index = match user_event.pane_id() {
+                            Some(pane_id) => match self.pane_index(pane_id) {
+                                Some(index) => index,
+                                None => continue,
+                            },
+                            None => self.active,
+                        };
 
-        let context = ActionContext {
-            cursor_blink_timed_out: &mut self.cursor_blink_timed_out,
-            prev_bell_cmd: &mut self.prev_bell_cmd,
-            message_buffer: &mut self.message_buffer,
-            inline_search_state: &mut self.inline_search_state,
-            search_state: &mut self.search_state,
-            modifiers: &mut self.modifiers,
-            notifier: &mut self.notifier,
-            display: &mut self.display,
-            mouse: &mut self.mouse,
-            touch: &mut self.touch,
-            dirty: &mut self.dirty,
-            occluded: &mut self.occluded,
-            terminal: &mut terminal,
-            #[cfg(not(windows))]
-            master_fd: self.master_fd,
-            #[cfg(not(windows))]
-            shell_pid: self.shell_pid,
-            preserve_title: self.preserve_title,
-            config: &self.config,
-            event_proxy,
-            #[cfg(target_os = "macos")]
-            event_loop,
-            clipboard,
-            scheduler,
-        };
-        let mut processor = input::Processor::new(context);
+                        match terminal_event {
+                            TerminalEvent::Title(title) => {
+                                self.panes[index].title = Some(title.clone());
+                            },
+                            TerminalEvent::ResetTitle => self.panes[index].title = None,
+                            _ => (),
+                        }
 
-        for event in self.event_queue.drain(..) {
-            processor.handle_event(event);
+                        if index != self.active
+                            && matches!(
+                                terminal_event,
+                                TerminalEvent::Title(_)
+                                    | TerminalEvent::ResetTitle
+                                    | TerminalEvent::CursorBlinkingChange
+                                    | TerminalEvent::MouseCursorDirty
+                            )
+                        {
+                            continue;
+                        }
+
+                        index
+                    },
+                    _ => self.active,
+                },
+                _ => self.active,
+            };
+
+            self.process_event(
+                target,
+                #[cfg(target_os = "macos")]
+                event_loop,
+                event_proxy,
+                clipboard,
+                scheduler,
+                event,
+            );
+
+            if let Some(action) = self.pane_request.take() {
+                self.apply_pane_action(action);
+            }
         }
 
         // Process DisplayUpdate events.
         if self.display.pending_update.dirty {
-            Self::submit_display_update(
-                &mut terminal,
-                &mut self.display,
-                &mut self.notifier,
-                &self.message_buffer,
-                &mut self.search_state,
-                old_is_searching,
-                &self.config,
-            );
+            self.submit_display_update(old_is_searching);
             self.dirty = true;
         }
 
         if self.dirty || self.mouse.hint_highlight_dirty {
+            let terminal = self.panes[self.active].terminal.lock();
             self.dirty |= self.display.update_highlighted_hints(
                 &terminal,
                 &self.config,
@@ -484,12 +601,441 @@ impl WindowContext {
 
         // Don't call `request_redraw` when event is `RedrawRequested` since the `dirty` flag
         // represents the current frame, but redraw is for the next frame.
-        if self.dirty
-            && self.display.window.has_frame
-            && !self.occluded
-            && !matches!(event, WinitEvent::WindowEvent { event: WindowEvent::RedrawRequested, .. })
-        {
+        if self.dirty && self.display.window.has_frame && !self.occluded && !is_redraw {
             self.display.window.request_redraw();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_event(
+        &mut self,
+        index: usize,
+        #[cfg(target_os = "macos")] event_loop: &ActiveEventLoop,
+        event_proxy: &EventLoopProxy<Event>,
+        clipboard: &mut Clipboard,
+        scheduler: &mut Scheduler,
+        event: WinitEvent<Event>,
+    ) {
+        let swapped = index != self.active;
+        if swapped {
+            mem::swap(&mut self.display.size_info, &mut self.panes[index].size_info);
+        }
+
+        {
+            let pane = &mut self.panes[index];
+            let terminal = Arc::clone(&pane.terminal);
+            let mut terminal = terminal.lock();
+
+            let context = ActionContext {
+                cursor_blink_timed_out: &mut self.cursor_blink_timed_out,
+                prev_bell_cmd: &mut self.prev_bell_cmd,
+                message_buffer: &mut self.message_buffer,
+                inline_search_state: &mut pane.inline_search_state,
+                search_state: &mut pane.search_state,
+                modifiers: &mut self.modifiers,
+                notifier: &mut pane.notifier,
+                display: &mut self.display,
+                mouse: &mut self.mouse,
+                touch: &mut self.touch,
+                dirty: &mut self.dirty,
+                occluded: &mut self.occluded,
+                terminal: &mut terminal,
+                #[cfg(not(windows))]
+                master_fd: pane.master_fd,
+                #[cfg(not(windows))]
+                shell_pid: pane.shell_pid,
+                preserve_title: self.preserve_title,
+                config: &self.config,
+                event_proxy,
+                #[cfg(target_os = "macos")]
+                event_loop,
+                clipboard,
+                scheduler,
+                pane_request: &mut self.pane_request,
+            };
+            let mut processor = input::Processor::new(context);
+            processor.handle_event(event);
+        }
+
+        if swapped {
+            mem::swap(&mut self.display.size_info, &mut self.panes[index].size_info);
+        }
+    }
+
+    fn preprocess_event(&mut self, event: WinitEvent<Event>) -> Option<WinitEvent<Event>> {
+        let WinitEvent::WindowEvent { window_id, event: window_event } = event else {
+            return Some(event);
+        };
+
+        let window_event = match window_event {
+            WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
+                WindowEvent::Focused(focused)
+            },
+            WindowEvent::CloseRequested => {
+                if self.panes.len() > 1 {
+                    let active_id = self.panes[self.active].id;
+                    self.panes.retain(|pane| pane.id == active_id);
+                    self.active = 0;
+                    self.layout = Layout::new(active_id);
+                    self.zoomed = false;
+                    self.display.pending_update.dirty = true;
+                }
+                WindowEvent::CloseRequested
+            },
+            WindowEvent::CursorMoved { device_id, position } => {
+                self.cursor_window_position = position;
+
+                if let Some(divider) = &self.divider_drag {
+                    let coordinate = if divider.is_vertical() { position.x } else { position.y };
+                    self.layout.set_divider(divider, coordinate as f32);
+                    self.display.pending_update.dirty = true;
+                    let old_is_searching =
+                        self.panes[self.active].search_state.history_index.is_some();
+                    self.submit_display_update(old_is_searching);
+                    self.dirty = true;
+                    self.request_update();
+                    return None;
+                }
+
+                if !self.display.multi_pane {
+                    return Some(WinitEvent::WindowEvent {
+                        window_id,
+                        event: WindowEvent::CursorMoved { device_id, position },
+                    });
+                }
+
+                let buttons_released = self.mouse.left_button_state == ElementState::Released
+                    && self.mouse.right_button_state == ElementState::Released;
+                if buttons_released {
+                    match self.divider_at(position).map(Divider::is_vertical) {
+                        Some(vertical) => {
+                            let icon = if vertical {
+                                CursorIcon::EwResize
+                            } else {
+                                CursorIcon::NsResize
+                            };
+                            self.display.window.set_mouse_cursor(icon);
+                            self.hovered_divider = true;
+                            return None;
+                        },
+                        None if self.hovered_divider => {
+                            self.hovered_divider = false;
+                            self.display.window.set_mouse_cursor(CursorIcon::Text);
+                        },
+                        None => (),
+                    }
+                }
+
+                let rect = self.active_rect();
+                let position =
+                    PhysicalPosition::new(position.x - rect.x as f64, position.y - rect.y as f64);
+                WindowEvent::CursorMoved { device_id, position }
+            },
+            WindowEvent::MouseInput { device_id, state, button } => {
+                if state == ElementState::Released && self.swallow_release {
+                    self.swallow_release = false;
+                    if self.divider_drag.take().is_some() {
+                        self.hovered_divider = false;
+                        self.display.window.set_mouse_cursor(CursorIcon::Text);
+                    }
+                    return None;
+                }
+
+                if state == ElementState::Pressed && self.display.multi_pane {
+                    let position = self.cursor_window_position;
+
+                    if button == MouseButton::Left {
+                        if let Some(divider) = self.divider_at(position).cloned() {
+                            self.divider_drag = Some(divider);
+                            self.swallow_release = true;
+                            return None;
+                        }
+                    }
+
+                    let clicked = self
+                        .pane_rects
+                        .iter()
+                        .find(|(_, rect)| rect.contains(position.x as f32, position.y as f32))
+                        .map(|(id, _)| *id);
+                    if let Some(pane_id) = clicked.filter(|id| *id != self.panes[self.active].id)
+                    {
+                        self.swallow_release = true;
+                        let event = Event::new(EventType::FocusPane(pane_id), window_id);
+                        return Some(WinitEvent::UserEvent(event));
+                    }
+                }
+
+                WindowEvent::MouseInput { device_id, state, button }
+            },
+            window_event => window_event,
+        };
+
+        Some(WinitEvent::WindowEvent { window_id, event: window_event })
+    }
+
+    fn request_update(&mut self) {
+        if self.display.window.has_frame {
+            self.display.window.request_redraw();
+        }
+    }
+
+    fn pane_index(&self, pane_id: PaneId) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.id == pane_id)
+    }
+
+    fn active_rect(&self) -> PaneRect {
+        let active_id = self.panes[self.active].id;
+        self.pane_rects
+            .iter()
+            .find(|(id, _)| *id == active_id)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_default()
+    }
+
+    fn divider_at(&self, position: PhysicalPosition<f64>) -> Option<&Divider> {
+        let grab = (3. * self.display.window.scale_factor) as f32;
+        let (x, y) = (position.x as f32, position.y as f32);
+        self.dividers.iter().find(|divider| {
+            let rect = divider.rect;
+            let hit = if divider.is_vertical() {
+                PaneRect::new(rect.x - grab, rect.y, rect.width + 2. * grab, rect.height)
+            } else {
+                PaneRect::new(rect.x, rect.y - grab, rect.width, rect.height + 2. * grab)
+            };
+            hit.contains(x, y)
+        })
+    }
+
+    fn set_terminal_focus(&self, index: usize, focused: bool) {
+        let pane = &self.panes[index];
+        let mut terminal = pane.terminal.lock();
+        if terminal.is_focused == focused {
+            return;
+        }
+
+        terminal.is_focused = focused;
+        if terminal.mode().contains(TermMode::FOCUS_IN_OUT) {
+            let chr = if focused { "I" } else { "O" };
+            pane.notifier.notify(format!("\x1b[{chr}").into_bytes());
+        }
+    }
+
+    fn focus_pane(&mut self, pane_id: PaneId) {
+        let Some(index) = self.pane_index(pane_id) else { return };
+        if index == self.active {
+            return;
+        }
+
+        self.zoomed = false;
+
+        let old = self.active;
+        self.panes[old].size_info = self.display.size_info;
+        self.set_terminal_focus(old, false);
+
+        self.active = index;
+        self.display.size_info = self.panes[index].size_info;
+        self.set_terminal_focus(index, self.window_focused);
+
+        let size_info = self.display.size_info;
+        self.display.damage_tracker.resize(size_info.screen_lines(), size_info.columns());
+        self.display.damage_tracker.frame().mark_fully_damaged();
+        self.display.highlighted_hint = None;
+        self.display.vi_highlighted_hint = None;
+        self.display.cursor_hidden = false;
+
+        if !self.preserve_title && self.config.window.dynamic_title {
+            let title = self.panes[index]
+                .title
+                .clone()
+                .unwrap_or_else(|| self.config.window.identity.title.clone());
+            self.display.window.set_title(title);
+        }
+
+        self.display.pending_update.dirty = true;
+        self.dirty = true;
+    }
+
+    fn apply_pane_action(&mut self, action: PaneAction) {
+        let active_id = self.panes[self.active].id;
+
+        match action {
+            PaneAction::Split(direction) => {
+                self.zoomed = false;
+
+                let new_id = self.next_pane_id;
+                self.next_pane_id += 1;
+                self.layout.split(active_id, new_id, direction);
+                self.update_layout();
+
+                let Some(rect) =
+                    self.pane_rects.iter().find(|(id, _)| *id == new_id).map(|(_, rect)| *rect)
+                else {
+                    self.layout.remove(new_id);
+                    return;
+                };
+                let size_info = self.pane_size_info(rect);
+
+                let mut pty_config = self.config.pty_config();
+                #[cfg(not(windows))]
+                {
+                    let active = &self.panes[self.active];
+                    pty_config.working_directory =
+                        foreground_process_path(active.master_fd, active.shell_pid).ok();
+                }
+
+                let window_id = self.display.window.id();
+                let pane = Pane::spawn(
+                    new_id,
+                    size_info,
+                    &self.config,
+                    &pty_config,
+                    self.proxy.clone(),
+                    window_id,
+                );
+                match pane {
+                    Ok(pane) => {
+                        pane.terminal.lock().is_focused = false;
+                        self.panes.push(pane);
+                        self.focus_pane(new_id);
+                    },
+                    Err(err) => {
+                        error!("Could not create pane: {err}");
+                        self.layout.remove(new_id);
+                    },
+                }
+            },
+            PaneAction::FocusNext | PaneAction::FocusPrevious => {
+                let order = self.layout.order();
+                if let Some(position) = order.iter().position(|id| *id == active_id) {
+                    let len = order.len();
+                    let next = match action {
+                        PaneAction::FocusNext => (position + 1) % len,
+                        _ => (position + len - 1) % len,
+                    };
+                    self.focus_pane(order[next]);
+                }
+            },
+            PaneAction::Focus(direction) => {
+                if let Some(pane_id) = Layout::neighbor(&self.pane_rects, active_id, direction) {
+                    self.focus_pane(pane_id);
+                }
+            },
+            PaneAction::Resize(direction) => {
+                self.zoomed = false;
+                self.layout.resize(active_id, direction, PANE_RESIZE_STEP);
+            },
+            PaneAction::Equalize => {
+                self.zoomed = false;
+                self.layout.equalize();
+            },
+            PaneAction::ToggleZoom => {
+                if !self.layout.is_single() {
+                    self.zoomed = !self.zoomed;
+                }
+            },
+        }
+
+        self.display.pending_update.dirty = true;
+        self.dirty = true;
+    }
+
+    /// Close a pane after its shell exited.
+    ///
+    /// Returns `false` when this was the last pane and the window should be closed.
+    pub fn close_pane(&mut self, pane_id: PaneId) -> bool {
+        let Some(index) = self.pane_index(pane_id) else { return true };
+        if self.panes.len() == 1 {
+            return false;
+        }
+
+        if index == self.active {
+            let order = self.layout.order();
+            let position = order.iter().position(|id| *id == pane_id).unwrap_or(0);
+            let next = if position > 0 { order[position - 1] } else { order[position + 1] };
+            self.focus_pane(next);
+        }
+
+        self.layout.remove(pane_id);
+        self.zoomed = false;
+
+        let index = self.pane_index(pane_id).unwrap_or(index);
+        self.panes.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
+
+        self.display.pending_update.dirty = true;
+        let old_is_searching = self.panes[self.active].search_state.history_index.is_some();
+        self.submit_display_update(old_is_searching);
+        self.dirty = true;
+        self.request_update();
+
+        true
+    }
+
+    fn pane_size_info(&self, rect: PaneRect) -> SizeInfo {
+        let size_info = &self.display.size_info;
+        let padding = self.config.window.padding(self.display.window.scale_factor as f32);
+        SizeInfo::new_pane(
+            rect,
+            self.display.window_height,
+            size_info.cell_width(),
+            size_info.cell_height(),
+            padding.0,
+            padding.1,
+            self.config.window.dynamic_padding,
+        )
+    }
+
+    fn update_layout(&mut self) {
+        let (width, height) = match self.display.pending_update.dimensions() {
+            Some(size) => (size.width as f32, size.height as f32),
+            None => (self.display.window_width, self.display.window_height),
+        };
+
+        let scale_factor = self.display.window.scale_factor as f32;
+        let divider = (self.config.panes.divider_width * scale_factor).round().max(0.);
+        let size_info = &self.display.size_info;
+        let padding = self.config.window.padding(scale_factor);
+        let min_size = (
+            2. * size_info.cell_width() + 2. * padding.0,
+            size_info.cell_height() + 2. * padding.1,
+        );
+
+        let area = PaneRect::new(0., 0., width, height);
+        let result = self.layout.compute(area, divider, min_size);
+        self.pane_rects = result.panes;
+        self.dividers = result.dividers;
+
+        let single = self.layout.is_single() || self.zoomed;
+        self.display.multi_pane = !single;
+        self.display.pane_rect = if single { None } else { Some(self.active_rect()) };
+    }
+
+    fn resize_inactive_panes(&mut self) {
+        let active_id = self.panes[self.active].id;
+        for index in 0..self.panes.len() {
+            let pane_id = self.panes[index].id;
+            if pane_id == active_id {
+                continue;
+            }
+
+            let Some(rect) =
+                self.pane_rects.iter().find(|(id, _)| *id == pane_id).map(|(_, rect)| *rect)
+            else {
+                continue;
+            };
+            let new_size = self.pane_size_info(rect);
+
+            let pane = &mut self.panes[index];
+            if pane.size_info.screen_lines() != new_size.screen_lines()
+                || pane.size_info.columns() != new_size.columns()
+            {
+                pane.notifier.on_resize(new_size.into());
+                pane.terminal.lock().resize(new_size);
+            }
+            pane.size_info = new_size;
         }
     }
 
@@ -501,7 +1047,7 @@ impl WindowContext {
     /// Write the ref test results to the disk.
     pub fn write_ref_test_results(&self) {
         // Dump grid state.
-        let mut grid = self.terminal.lock().grid().clone();
+        let mut grid = self.panes[self.active].terminal.lock().grid().clone();
         grid.initialize_all();
         grid.truncate();
 
@@ -527,15 +1073,14 @@ impl WindowContext {
     }
 
     /// Submit the pending changes to the `Display`.
-    fn submit_display_update(
-        terminal: &mut Term<EventProxy>,
-        display: &mut Display,
-        notifier: &mut Notifier,
-        message_buffer: &MessageBuffer,
-        search_state: &mut SearchState,
-        old_is_searching: bool,
-        config: &UiConfig,
-    ) {
+    fn submit_display_update(&mut self, old_is_searching: bool) {
+        self.update_layout();
+
+        let pane = &mut self.panes[self.active];
+        let terminal = Arc::clone(&pane.terminal);
+        let mut terminal = terminal.lock();
+        let search_state = &mut pane.search_state;
+
         // Compute cursor positions before resize.
         let num_lines = terminal.screen_lines();
         let cursor_at_bottom = terminal.grid().cursor.point.line + 1 == num_lines;
@@ -545,7 +1090,13 @@ impl WindowContext {
             search_state.direction == Direction::Left
         };
 
-        display.handle_update(terminal, notifier, message_buffer, search_state, config);
+        self.display.handle_update(
+            &mut terminal,
+            &mut pane.notifier,
+            &self.message_buffer,
+            search_state,
+            &self.config,
+        );
 
         let new_is_searching = search_state.history_index.is_some();
         if !old_is_searching && new_is_searching {
@@ -557,12 +1108,8 @@ impl WindowContext {
                 terminal.scroll_display(Scroll::Delta(-1));
             }
         }
-    }
-}
+        drop(terminal);
 
-impl Drop for WindowContext {
-    fn drop(&mut self) {
-        // Shutdown the terminal's PTY.
-        let _ = self.notifier.0.send(Msg::Shutdown);
+        self.resize_inactive_panes();
     }
 }
