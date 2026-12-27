@@ -11,6 +11,8 @@ pub struct PanesConfig {
     pub unfocused_fill: Option<Rgb>,
     pub divider_color: Option<Rgb>,
     pub divider_width: f32,
+    pub split_inherit_working_directory: bool,
+    pub tab_inherit_working_directory: bool,
 }
 
 impl Default for PanesConfig {
@@ -20,6 +22,8 @@ impl Default for PanesConfig {
             unfocused_fill: None,
             divider_color: None,
             divider_width: 1.,
+            split_inherit_working_directory: true,
+            tab_inherit_working_directory: true,
         }
     }
 }

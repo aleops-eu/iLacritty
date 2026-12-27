@@ -1077,11 +1077,8 @@ impl WindowContext {
                 let size_info = self.pane_size_info(rect);
 
                 let mut pty_config = self.config.pty_config();
-                #[cfg(not(windows))]
-                {
-                    let active = &self.panes[self.active];
-                    pty_config.working_directory =
-                        foreground_process_path(active.master_fd, active.shell_pid).ok();
+                if self.config.panes.split_inherit_working_directory {
+                    self.inherit_working_directory(&mut pty_config);
                 }
 
                 let window_id = self.display.window.id();
@@ -1228,6 +1225,19 @@ impl WindowContext {
         true
     }
 
+    fn inherit_working_directory(&self, pty_config: &mut alacritty_terminal::tty::Options) {
+        #[cfg(not(windows))]
+        {
+            let active = &self.panes[self.active];
+            if let Ok(path) = foreground_process_path(active.master_fd, active.shell_pid) {
+                pty_config.working_directory = Some(path);
+            }
+        }
+
+        #[cfg(windows)]
+        let _ = pty_config;
+    }
+
     fn new_tab(&mut self) {
         self.update_layout();
         let (width, height) = (self.display.window_width, self.display.window_height);
@@ -1235,11 +1245,8 @@ impl WindowContext {
         let size_info = self.pane_size_info(PaneRect::new(0., top, width, height - top));
 
         let mut pty_config = self.config.pty_config();
-        #[cfg(not(windows))]
-        {
-            let active = &self.panes[self.active];
-            pty_config.working_directory =
-                foreground_process_path(active.master_fd, active.shell_pid).ok();
+        if self.config.panes.tab_inherit_working_directory {
+            self.inherit_working_directory(&mut pty_config);
         }
 
         let new_id = self.next_pane_id;
