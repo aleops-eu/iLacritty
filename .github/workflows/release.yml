@@ -31,6 +31,11 @@ jobs:
             exit 1
           fi
           echo "Tag $TAG -> $sha"
+          file_version=$(gh api "repos/$GH_REPO/contents/ILACRITTY_VERSION?ref=$sha" --jq .content | base64 -d | tr -d '[:space:]')
+          if [ "v$file_version" != "$TAG" ]; then
+            echo "::error::ILACRITTY_VERSION is $file_version, tag is $TAG"
+            exit 1
+          fi
           for attempt in $(seq 1 80); do
             runs=$(gh run list --workflow macos.yml --branch master --commit "$sha" \
               --json databaseId,status,conclusion --limit 20)

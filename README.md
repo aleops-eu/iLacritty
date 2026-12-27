@@ -100,8 +100,9 @@ make app            # target/release/osx/iLacritty.app
 make app-universal  # arm64 + x86_64
 ```
 
-Every push to `master` is built, signed and notarized by GitHub Actions. Pushing a `v*` tag
-publishes the DMG of that commit's `master` build as a release.
+Every push to `master` is built, signed and notarized by GitHub Actions. To release, bump
+`ILACRITTY_VERSION`, push it to `master` and push the matching `v*` tag: the DMG of that commit's
+`master` build is published as the release.
 
 ## License
 
