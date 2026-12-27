@@ -590,6 +590,7 @@ pub enum EventType {
     Shutdown,
     Frame,
     FocusPane(PaneId),
+    PaneCommand(PaneAction),
 }
 
 impl From<TerminalEvent> for EventType {
@@ -1973,6 +1974,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::ConfigReload(_)
                 | EventType::CreateWindow(_)
                 | EventType::FocusPane(_)
+                | EventType::PaneCommand(_)
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {

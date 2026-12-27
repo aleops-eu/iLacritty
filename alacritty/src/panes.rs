@@ -30,6 +30,59 @@ pub enum PaneAction {
     Resize(PaneDirection),
     Equalize,
     ToggleZoom,
+    NewTab,
+    NextTab,
+    PreviousTab,
+    SelectTab(usize),
+    LastTab,
+    CloseTab(usize),
+}
+
+pub struct TabBarGeometry {
+    pub tabs: Vec<PaneRect>,
+    pub new_tab: PaneRect,
+}
+
+impl TabBarGeometry {
+    pub fn new(width: f32, height: f32, left: f32, count: usize, cell_width: f32) -> Self {
+        let button = (cell_width * 3.).round();
+        let available = (width - left - button).max(0.);
+        let count = count.max(1);
+        let tab_width = (available / count as f32).floor();
+
+        let tabs = (0..count)
+            .map(|index| PaneRect::new(left + index as f32 * tab_width, 0., tab_width, height))
+            .collect();
+        let new_tab = PaneRect::new(left + tab_width * count as f32, 0., button, height);
+
+        Self { tabs, new_tab }
+    }
+
+    pub fn close_button(&self, index: usize, cell_width: f32) -> Option<PaneRect> {
+        let tab = self.tabs.get(index)?;
+        let size = (cell_width * 3.).round();
+        (tab.width > size * 2.)
+            .then(|| PaneRect::new(tab.x + tab.width - size, tab.y, size, tab.height))
+    }
+
+    pub fn hit(&self, x: f32, y: f32, cell_width: f32) -> Option<TabBarHover> {
+        if self.new_tab.contains(x, y) {
+            return Some(TabBarHover::NewTab);
+        }
+
+        let index = self.tabs.iter().position(|rect| rect.contains(x, y))?;
+        match self.close_button(index, cell_width) {
+            Some(close) if close.contains(x, y) => Some(TabBarHover::Close(index)),
+            _ => Some(TabBarHover::Tab(index)),
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum TabBarHover {
+    Tab(usize),
+    Close(usize),
+    NewTab,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -102,6 +155,10 @@ impl Layout {
 
     pub fn is_single(&self) -> bool {
         matches!(self.root, Node::Leaf(_))
+    }
+
+    pub fn contains_pane(&self, id: PaneId) -> bool {
+        Self::contains(&self.root, id)
     }
 
     pub fn split(&mut self, target: PaneId, new: PaneId, direction: PaneDirection) {
@@ -471,6 +528,21 @@ mod tests {
         assert_eq!(panes[0].1.width, 333.);
         assert_eq!(panes[1].1.width, 332.);
         assert_eq!(panes[2].1.width, 332.);
+    }
+
+    #[test]
+    fn tab_bar_geometry() {
+        let geometry = TabBarGeometry::new(1000., 56., 140., 3, 20.);
+        assert_eq!(geometry.tabs.len(), 3);
+        assert_eq!(geometry.tabs[0], PaneRect::new(140., 0., 266., 56.));
+        assert_eq!(geometry.tabs[2].x, 140. + 2. * 266.);
+        assert_eq!(geometry.new_tab, PaneRect::new(140. + 3. * 266., 0., 60., 56.));
+        assert_eq!(geometry.close_button(0, 20.), Some(PaneRect::new(346., 0., 60., 56.)));
+        assert!(geometry.close_button(3, 20.).is_none());
+        assert_eq!(geometry.hit(150., 10., 20.), Some(TabBarHover::Tab(0)));
+        assert_eq!(geometry.hit(400., 10., 20.), Some(TabBarHover::Close(0)));
+        assert_eq!(geometry.hit(950., 10., 20.), Some(TabBarHover::NewTab));
+        assert_eq!(geometry.hit(50., 10., 20.), None);
     }
 
     #[test]

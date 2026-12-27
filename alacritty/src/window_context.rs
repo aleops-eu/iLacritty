@@ -38,7 +38,7 @@ use crate::cli::{ParsedOptions, WindowOptions};
 use crate::clipboard::Clipboard;
 use crate::config::UiConfig;
 use crate::display::window::Window;
-use crate::display::{Display, InactivePane, SizeInfo};
+use crate::display::{Display, InactivePane, SizeInfo, TabBarView};
 use crate::event::{
     ActionContext, Event, EventProxy, EventType, InlineSearchState, Mouse, SearchState,
     TouchPurpose,
@@ -46,12 +46,20 @@ use crate::event::{
 #[cfg(unix)]
 use crate::logging::LOG_TARGET_IPC_CONFIG;
 use crate::message_bar::MessageBuffer;
-use crate::panes::{Divider, Layout, PaneAction, PaneId, PaneRect};
+use crate::panes::{Divider, Layout, PaneAction, PaneId, PaneRect, TabBarGeometry, TabBarHover};
 use crate::renderer::rects::RenderRect;
 use crate::scheduler::Scheduler;
 use crate::{input, renderer};
 
 const PANE_RESIZE_STEP: f32 = 0.03;
+
+const DOUBLE_CLICK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(400);
+
+struct TabState {
+    layout: Layout,
+    zoomed: bool,
+    active_pane: PaneId,
+}
 
 struct Pane {
     id: PaneId,
@@ -135,6 +143,13 @@ pub struct WindowContext {
     active: usize,
     layout: Layout,
     zoomed: bool,
+    tabs: Vec<TabState>,
+    current_tab: usize,
+    tab_bar_height: f32,
+    tab_bar_left: f32,
+    tab_hover: Option<TabBarHover>,
+    in_tab_bar: bool,
+    last_tab_bar_click: Option<Instant>,
     next_pane_id: PaneId,
     pane_rects: Vec<(PaneId, PaneRect)>,
     dividers: Vec<Divider>,
@@ -271,7 +286,9 @@ impl WindowContext {
         );
 
         let mut display = display;
-        if config.window.padding_top(display.window.scale_factor as f32) > 0. {
+        if config.window.padding_top(display.window.scale_factor as f32) > 0.
+            || config.window.titlebar_tabs
+        {
             display.pending_update.dirty = true;
         }
 
@@ -292,6 +309,13 @@ impl WindowContext {
             active: 0,
             layout: Layout::new(0),
             zoomed: false,
+            tabs: vec![TabState { layout: Layout::new(0), zoomed: false, active_pane: 0 }],
+            current_tab: 0,
+            tab_bar_height: 0.,
+            tab_bar_left: 0.,
+            tab_hover: None,
+            in_tab_bar: false,
+            last_tab_bar_click: None,
             next_pane_id: 1,
             pane_rects: Default::default(),
             dividers: Default::default(),
@@ -451,15 +475,40 @@ impl WindowContext {
             }
         }
 
+        let tab_bar = self.config.window.titlebar_tabs.then(|| {
+            let active_id = self.panes[self.active].id;
+            let titles = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(index, tab)| {
+                    let pane_id = if index == self.current_tab { active_id } else { tab.active_pane };
+                    self.panes
+                        .iter()
+                        .find(|pane| pane.id == pane_id)
+                        .and_then(|pane| pane.title.clone())
+                        .unwrap_or_else(|| self.config.window.identity.title.clone())
+                })
+                .collect();
+            TabBarView {
+                height: self.tab_bar_height,
+                geometry: self.tab_bar_geometry(),
+                titles,
+                active: self.current_tab,
+                hovered: self.tab_hover,
+            }
+        });
+
         let multi_pane = self.display.multi_pane;
         let active = self.active;
         let mut active_pane = None;
         let mut inactive_panes = Vec::new();
         for (index, pane) in self.panes.iter_mut().enumerate() {
-            let Pane { terminal, search_state, size_info, .. } = pane;
             if index == active {
+                let Pane { terminal, search_state, .. } = pane;
                 active_pane = Some((terminal.lock(), search_state));
-            } else if multi_pane {
+            } else if multi_pane && self.pane_rects.iter().any(|(id, _)| *id == pane.id) {
+                let Pane { terminal, search_state, size_info, .. } = pane;
                 inactive_panes.push(InactivePane {
                     terminal: terminal.lock(),
                     size_info: *size_info,
@@ -495,6 +544,7 @@ impl WindowContext {
             search_state,
             inactive_panes,
             overlay_rects,
+            tab_bar,
         );
     }
 
@@ -537,6 +587,10 @@ impl WindowContext {
                         self.focus_pane(*pane_id);
                         continue;
                     },
+                    EventType::PaneCommand(action) => {
+                        self.apply_pane_action(*action);
+                        continue;
+                    },
                     EventType::Terminal(terminal_event) => {
                         let index = match user_event.pane_id() {
                             Some(pane_id) => match self.pane_index(pane_id) {
@@ -549,8 +603,12 @@ impl WindowContext {
                         match terminal_event {
                             TerminalEvent::Title(title) => {
                                 self.panes[index].title = Some(title.clone());
+                                self.dirty |= self.config.window.titlebar_tabs;
                             },
-                            TerminalEvent::ResetTitle => self.panes[index].title = None,
+                            TerminalEvent::ResetTitle => {
+                                self.panes[index].title = None;
+                                self.dirty |= self.config.window.titlebar_tabs;
+                            },
                             _ => (),
                         }
 
@@ -685,6 +743,12 @@ impl WindowContext {
                     self.active = 0;
                     self.layout = Layout::new(active_id);
                     self.zoomed = false;
+                    self.tabs = vec![TabState {
+                        layout: Layout::new(active_id),
+                        zoomed: false,
+                        active_pane: active_id,
+                    }];
+                    self.current_tab = 0;
                     self.display.pending_update.dirty = true;
                 }
                 WindowEvent::CloseRequested
@@ -704,6 +768,32 @@ impl WindowContext {
                     return None;
                 }
 
+                let buttons_released = self.mouse.left_button_state == ElementState::Released
+                    && self.mouse.right_button_state == ElementState::Released;
+                if self.config.window.titlebar_tabs && buttons_released {
+                    if (position.y as f32) < self.tab_bar_height {
+                        let hover = self.tab_bar_geometry().hit(
+                            position.x as f32,
+                            position.y as f32,
+                            self.display.size_info.cell_width(),
+                        );
+                        if hover != self.tab_hover || !self.in_tab_bar {
+                            self.tab_hover = hover;
+                            self.in_tab_bar = true;
+                            self.display.window.set_mouse_cursor(CursorIcon::Default);
+                            self.dirty = true;
+                            self.request_update();
+                        }
+                        return None;
+                    } else if self.in_tab_bar {
+                        self.in_tab_bar = false;
+                        self.tab_hover = None;
+                        self.display.window.set_mouse_cursor(CursorIcon::Text);
+                        self.dirty = true;
+                        self.request_update();
+                    }
+                }
+
                 let Some(rect) = self.display.pane_rect else {
                     return Some(WinitEvent::WindowEvent {
                         window_id,
@@ -711,8 +801,6 @@ impl WindowContext {
                     });
                 };
 
-                let buttons_released = self.mouse.left_button_state == ElementState::Released
-                    && self.mouse.right_button_state == ElementState::Released;
                 if buttons_released && self.display.multi_pane {
                     match self.divider_at(position).map(Divider::is_vertical) {
                         Some(vertical) => {
@@ -738,6 +826,44 @@ impl WindowContext {
                 WindowEvent::CursorMoved { device_id, position }
             },
             WindowEvent::MouseInput { device_id, state, button } => {
+                if state == ElementState::Pressed {
+                    self.swallow_release = false;
+                }
+
+                if state == ElementState::Pressed && self.in_tab_bar {
+                    self.swallow_release = true;
+                    let action = match (button, self.tab_hover) {
+                        (MouseButton::Left, Some(TabBarHover::Tab(index)))
+                            if index != self.current_tab =>
+                        {
+                            Some(PaneAction::SelectTab(index))
+                        },
+                        (MouseButton::Left, Some(TabBarHover::Close(index)))
+                        | (MouseButton::Middle, Some(TabBarHover::Tab(index) | TabBarHover::Close(index))) => {
+                            Some(PaneAction::CloseTab(index))
+                        },
+                        (MouseButton::Left, Some(TabBarHover::NewTab)) => Some(PaneAction::NewTab),
+                        (MouseButton::Left, None) => {
+                            let now = Instant::now();
+                            let double = self
+                                .last_tab_bar_click
+                                .is_some_and(|last| now.duration_since(last) < DOUBLE_CLICK_INTERVAL);
+                            if double {
+                                self.last_tab_bar_click = None;
+                                self.display.window.titlebar_double_click();
+                            } else {
+                                self.last_tab_bar_click = Some(now);
+                                self.display.window.drag_window();
+                            }
+                            None
+                        },
+                        _ => None,
+                    };
+                    return action.map(|action| {
+                        WinitEvent::UserEvent(Event::new(EventType::PaneCommand(action), window_id))
+                    });
+                }
+
                 if state == ElementState::Released && self.swallow_release {
                     self.swallow_release = false;
                     if self.divider_drag.take().is_some() {
@@ -826,7 +952,76 @@ impl WindowContext {
         }
     }
 
+    fn tab_of(&self, pane_id: PaneId) -> Option<usize> {
+        if self.layout.contains_pane(pane_id) {
+            return Some(self.current_tab);
+        }
+        self.tabs
+            .iter()
+            .enumerate()
+            .find(|(index, tab)| *index != self.current_tab && tab.layout.contains_pane(pane_id))
+            .map(|(index, _)| index)
+    }
+
+    fn tab_bar_geometry(&self) -> TabBarGeometry {
+        TabBarGeometry::new(
+            self.display.window_width,
+            self.tab_bar_height,
+            self.tab_bar_left,
+            self.tabs.len(),
+            self.display.size_info.cell_width(),
+        )
+    }
+
+    fn update_tab_bar_metrics(&mut self) {
+        let scale_factor = self.display.window.scale_factor as f32;
+        let cell_height = self.display.size_info.cell_height();
+        let (titlebar_height, buttons_end) =
+            self.display.window.titlebar_metrics().unwrap_or((0., 0.));
+        let fullscreen = self.display.window.is_fullscreen();
+
+        let min_height = (cell_height + 10. * scale_factor).round();
+        self.tab_bar_height = titlebar_height.round().max(min_height);
+        self.tab_bar_left = if fullscreen || buttons_end <= 0. {
+            0.
+        } else {
+            (buttons_end + 14. * scale_factor).round()
+        };
+    }
+
+    fn switch_tab(&mut self, index: usize) {
+        if index == self.current_tab || index >= self.tabs.len() {
+            return;
+        }
+
+        let current = self.current_tab;
+        let layout = self.tabs[index].layout.clone();
+        self.tabs[current].layout = mem::replace(&mut self.layout, layout);
+        self.tabs[current].zoomed = self.zoomed;
+        self.tabs[current].active_pane = self.panes[self.active].id;
+
+        self.current_tab = index;
+        let zoomed = self.tabs[index].zoomed;
+        let target = self.tabs[index].active_pane;
+        self.activate_pane(target);
+        self.zoomed = zoomed;
+        self.tab_hover = None;
+
+        self.display.pending_update.dirty = true;
+        self.dirty = true;
+    }
+
     fn focus_pane(&mut self, pane_id: PaneId) {
+        match self.tab_of(pane_id) {
+            Some(tab) if tab != self.current_tab => {
+                self.tabs[tab].active_pane = pane_id;
+                self.switch_tab(tab);
+            },
+            _ => self.activate_pane(pane_id),
+        }
+    }
+
+    fn activate_pane(&mut self, pane_id: PaneId) {
         let Some(index) = self.pane_index(pane_id) else { return };
         if index == self.active {
             return;
@@ -939,6 +1134,32 @@ impl WindowContext {
                     self.zoomed = !self.zoomed;
                 }
             },
+            PaneAction::NewTab => self.new_tab(),
+            PaneAction::NextTab => {
+                let next = (self.current_tab + 1) % self.tabs.len();
+                self.switch_tab(next);
+            },
+            PaneAction::PreviousTab => {
+                let len = self.tabs.len();
+                self.switch_tab((self.current_tab + len - 1) % len);
+            },
+            PaneAction::SelectTab(index) => self.switch_tab(index),
+            PaneAction::LastTab => self.switch_tab(self.tabs.len() - 1),
+            PaneAction::CloseTab(index) => {
+                let ids = if index == self.current_tab {
+                    self.layout.order()
+                } else {
+                    match self.tabs.get(index) {
+                        Some(tab) => tab.layout.order(),
+                        None => Vec::new(),
+                    }
+                };
+                for pane_id in ids {
+                    if let Some(pane) = self.panes.iter().find(|pane| pane.id == pane_id) {
+                        pane.terminal.lock().exit();
+                    }
+                }
+            },
         }
 
         self.display.pending_update.dirty = true;
@@ -954,15 +1175,43 @@ impl WindowContext {
             return false;
         }
 
-        if index == self.active {
-            let order = self.layout.order();
-            let position = order.iter().position(|id| *id == pane_id).unwrap_or(0);
-            let next = if position > 0 { order[position - 1] } else { order[position + 1] };
-            self.focus_pane(next);
+        match self.tab_of(pane_id) {
+            Some(tab) if tab == self.current_tab && self.layout.is_single() => {
+                let next = if tab + 1 < self.tabs.len() { tab + 1 } else { tab.saturating_sub(1) };
+                self.switch_tab(next);
+                self.tabs.remove(tab);
+                if self.current_tab > tab {
+                    self.current_tab -= 1;
+                }
+            },
+            Some(tab) if tab == self.current_tab => {
+                if index == self.active {
+                    let order = self.layout.order();
+                    let position = order.iter().position(|id| *id == pane_id).unwrap_or(0);
+                    let next =
+                        if position > 0 { order[position - 1] } else { order[position + 1] };
+                    self.activate_pane(next);
+                }
+                self.layout.remove(pane_id);
+                self.zoomed = false;
+            },
+            Some(tab) => {
+                if self.tabs[tab].layout.is_single() {
+                    self.tabs.remove(tab);
+                    if self.current_tab > tab {
+                        self.current_tab -= 1;
+                    }
+                } else {
+                    let state = &mut self.tabs[tab];
+                    state.layout.remove(pane_id);
+                    state.zoomed = false;
+                    if state.active_pane == pane_id {
+                        state.active_pane = state.layout.order()[0];
+                    }
+                }
+            },
+            None => (),
         }
-
-        self.layout.remove(pane_id);
-        self.zoomed = false;
 
         let index = self.pane_index(pane_id).unwrap_or(index);
         self.panes.remove(index);
@@ -977,6 +1226,39 @@ impl WindowContext {
         self.request_update();
 
         true
+    }
+
+    fn new_tab(&mut self) {
+        self.update_layout();
+        let (width, height) = (self.display.window_width, self.display.window_height);
+        let top = self.tab_bar_height.min(height / 2.);
+        let size_info = self.pane_size_info(PaneRect::new(0., top, width, height - top));
+
+        let mut pty_config = self.config.pty_config();
+        #[cfg(not(windows))]
+        {
+            let active = &self.panes[self.active];
+            pty_config.working_directory =
+                foreground_process_path(active.master_fd, active.shell_pid).ok();
+        }
+
+        let new_id = self.next_pane_id;
+        self.next_pane_id += 1;
+        let window_id = self.display.window.id();
+        match Pane::spawn(new_id, size_info, &self.config, &pty_config, self.proxy.clone(), window_id)
+        {
+            Ok(pane) => {
+                pane.terminal.lock().is_focused = false;
+                self.panes.push(pane);
+                self.tabs.push(TabState {
+                    layout: Layout::new(new_id),
+                    zoomed: false,
+                    active_pane: new_id,
+                });
+                self.switch_tab(self.tabs.len() - 1);
+            },
+            Err(err) => error!("Could not create tab: {err}"),
+        }
     }
 
     fn pane_size_info(&self, rect: PaneRect) -> SizeInfo {
@@ -1008,7 +1290,12 @@ impl WindowContext {
             size_info.cell_height() + 2. * padding.1,
         );
 
-        let top = self.config.window.padding_top(scale_factor).min(height / 2.);
+        let top = if self.config.window.titlebar_tabs {
+            self.update_tab_bar_metrics();
+            self.tab_bar_height.min(height / 2.)
+        } else {
+            self.config.window.padding_top(scale_factor).min(height / 2.)
+        };
         let area = PaneRect::new(0., top, width, height - top);
         let result = self.layout.compute(area, divider, min_size);
         self.pane_rects = result.panes;

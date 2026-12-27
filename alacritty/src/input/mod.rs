@@ -427,6 +427,47 @@ impl<T: EventListener> Execute<T> for Action {
             #[cfg(target_os = "macos")]
             Action::CreateNewWindow => ctx.create_new_window(None),
             #[cfg(target_os = "macos")]
+            Action::CreateNewTab if ctx.config().window.titlebar_tabs => {
+                ctx.pane_action(PaneAction::NewTab)
+            },
+            #[cfg(target_os = "macos")]
+            Action::SelectNextTab if ctx.config().window.titlebar_tabs => {
+                ctx.pane_action(PaneAction::NextTab)
+            },
+            #[cfg(target_os = "macos")]
+            Action::SelectPreviousTab if ctx.config().window.titlebar_tabs => {
+                ctx.pane_action(PaneAction::PreviousTab)
+            },
+            #[cfg(target_os = "macos")]
+            Action::SelectLastTab if ctx.config().window.titlebar_tabs => {
+                ctx.pane_action(PaneAction::LastTab)
+            },
+            #[cfg(target_os = "macos")]
+            Action::SelectTab1
+            | Action::SelectTab2
+            | Action::SelectTab3
+            | Action::SelectTab4
+            | Action::SelectTab5
+            | Action::SelectTab6
+            | Action::SelectTab7
+            | Action::SelectTab8
+            | Action::SelectTab9
+                if ctx.config().window.titlebar_tabs =>
+            {
+                let index = match self {
+                    Action::SelectTab1 => 0,
+                    Action::SelectTab2 => 1,
+                    Action::SelectTab3 => 2,
+                    Action::SelectTab4 => 3,
+                    Action::SelectTab5 => 4,
+                    Action::SelectTab6 => 5,
+                    Action::SelectTab7 => 6,
+                    Action::SelectTab8 => 7,
+                    _ => 8,
+                };
+                ctx.pane_action(PaneAction::SelectTab(index))
+            },
+            #[cfg(target_os = "macos")]
             Action::CreateNewTab => {
                 // Tabs on macOS are not possible without decorations.
                 if ctx.config().window.decorations != Decorations::None {

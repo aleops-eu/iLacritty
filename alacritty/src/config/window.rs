@@ -59,6 +59,8 @@ pub struct WindowConfig {
 
     padding_top: u16,
 
+    pub titlebar_tabs: bool,
+
     /// Initial dimensions.
     dimensions: Dimensions,
 
@@ -77,6 +79,7 @@ impl Default for WindowConfig {
             embed: Default::default(),
             padding: Default::default(),
             padding_top: Default::default(),
+            titlebar_tabs: Default::default(),
             opacity: Default::default(),
             position: Default::default(),
             identity: Default::default(),

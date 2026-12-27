@@ -52,7 +52,7 @@ use crate::display::meter::Meter;
 use crate::display::window::Window;
 use crate::event::{Event, EventType, Mouse, SearchState};
 use crate::message_bar::{MessageBuffer, MessageType};
-use crate::panes::PaneRect;
+use crate::panes::{PaneRect, TabBarGeometry, TabBarHover};
 use crate::renderer::rects::{RenderLine, RenderLines, RenderRect};
 use crate::renderer::{self, GlyphCache, Renderer, platform};
 use crate::scheduler::{Scheduler, TimerId, Topic};
@@ -397,6 +397,39 @@ impl DisplayUpdate {
         self.cursor_dirty = true;
         self.dirty = true;
     }
+}
+
+pub struct TabBarView {
+    pub height: f32,
+    pub geometry: TabBarGeometry,
+    pub titles: Vec<String>,
+    pub active: usize,
+    pub hovered: Option<TabBarHover>,
+}
+
+fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
+    let channel = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * amount).round() as u8;
+    Rgb::new(channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b))
+}
+
+fn fit_label(title: &str, columns: usize) -> String {
+    let width: usize = title.chars().map(|c| c.width().unwrap_or(0)).sum();
+    if width <= columns {
+        return title.to_owned();
+    }
+
+    let mut label = String::new();
+    let mut used = 0;
+    for c in title.chars() {
+        let char_width = c.width().unwrap_or(0);
+        if used + char_width + 1 > columns {
+            break;
+        }
+        used += char_width;
+        label.push(c);
+    }
+    label.push(SHORTENER);
+    label
 }
 
 pub struct InactivePane<'a, T> {
@@ -876,6 +909,7 @@ impl Display {
         search_state: &mut SearchState,
         inactive_panes: Vec<InactivePane<'_, T>>,
         overlay_rects: Vec<RenderRect>,
+        tab_bar: Option<TabBarView>,
     ) {
         // Collect renderable content before the terminal is dropped.
         let mut content = RenderableContent::new(config, self, &terminal, search_state);
@@ -1136,6 +1170,11 @@ impl Display {
             self.renderer.set_viewport(&size_info);
         }
 
+        if let Some(tab_bar) = tab_bar {
+            self.draw_tab_bar(tab_bar, config);
+            self.renderer.resize(&size_info);
+        }
+
         // Notify winit that we're about to present.
         self.window.pre_present_notify();
 
@@ -1164,6 +1203,150 @@ impl Display {
         }
 
         self.damage_tracker.swap_damage();
+    }
+
+    fn draw_tab_bar(&mut self, view: TabBarView, config: &UiConfig) {
+        let fg = config.colors.primary.foreground;
+        let bg = config.colors.primary.background;
+        let bar_bg = mix(bg, fg, 0.07);
+        let hover_bg = mix(bg, fg, 0.12);
+        let line = mix(bg, fg, 0.16);
+        let dim_fg = mix(fg, bg, 0.45);
+
+        let cell_width = self.size_info.cell_width();
+        let cell_height = self.size_info.cell_height();
+        let metrics = self.glyph_cache.font_metrics();
+        let window_size = SizeInfo::new(
+            self.window_width,
+            self.window_height,
+            cell_width,
+            cell_height,
+            0.,
+            0.,
+            false,
+        );
+
+        let tab_background = |index: usize| -> Rgb {
+            if index == view.active {
+                bg
+            } else if matches!(
+                view.hovered,
+                Some(TabBarHover::Tab(i) | TabBarHover::Close(i)) if i == index
+            ) {
+                hover_bg
+            } else {
+                bar_bg
+            }
+        };
+
+        let mut rects = vec![
+            RenderRect::new(0., 0., self.window_width, view.height, bar_bg, 1.),
+            RenderRect::new(0., view.height - 1., self.window_width, 1., line, 1.),
+        ];
+        for (index, rect) in view.geometry.tabs.iter().enumerate() {
+            let background = tab_background(index);
+            if index != view.active && background != bar_bg {
+                rects.push(RenderRect::new(rect.x, rect.y, rect.width, rect.height - 1., background, 1.));
+            }
+            if index > 0 && index != view.active && index - 1 != view.active {
+                let height = (view.height * 0.5).round();
+                let y = ((view.height - height) / 2.).round();
+                rects.push(RenderRect::new(rect.x, y, 1., height, line, 1.));
+            }
+        }
+        if view.hovered == Some(TabBarHover::NewTab) {
+            let rect = view.geometry.new_tab;
+            rects.push(RenderRect::new(rect.x, rect.y, rect.width, rect.height - 1., hover_bg, 1.));
+        }
+        if let Some(rect) = view.geometry.tabs.get(view.active) {
+            rects.push(RenderRect::new(rect.x, rect.y, rect.width, rect.height, bg, 1.));
+            rects.push(RenderRect::new(rect.x, rect.y, 1., rect.height, line, 1.));
+            rects.push(RenderRect::new(rect.x + rect.width - 1., rect.y, 1., rect.height, line, 1.));
+        }
+        self.renderer.draw_rects(&window_size, &metrics, rects);
+
+        let text_size = |rect: PaneRect| {
+            let padding_y = ((rect.height - cell_height) / 2.).floor().max(0.);
+            SizeInfo::new_pane(
+                rect,
+                self.window_height,
+                cell_width,
+                cell_height,
+                cell_width,
+                padding_y,
+                false,
+            )
+        };
+
+        let show_close = view.titles.len() > 1;
+        for (index, rect) in view.geometry.tabs.iter().enumerate() {
+            let size = text_size(*rect);
+            let columns = size.columns();
+            let close = show_close && view.geometry.close_button(index, cell_width).is_some();
+            let reserved = if close { 4 } else { 0 };
+            if columns <= reserved {
+                continue;
+            }
+
+            let background = tab_background(index);
+            let foreground = if index == view.active { fg } else { dim_fg };
+            let title = view.titles.get(index).map(String::as_str).unwrap_or_default();
+            let label = fit_label(title, columns - reserved);
+            let label_width: usize = label.chars().map(|c| c.width().unwrap_or(0)).sum();
+            let start = (columns.saturating_sub(label_width)) / 2;
+            let start = start.min(columns - reserved - label_width.min(columns - reserved));
+
+            self.renderer.resize(&size);
+            self.renderer.draw_string(
+                Point::new(0, Column(start)),
+                foreground,
+                background,
+                label.chars(),
+                &size,
+                &mut self.glyph_cache,
+            );
+
+            let hovered = matches!(
+                view.hovered,
+                Some(TabBarHover::Tab(i) | TabBarHover::Close(i)) if i == index
+            );
+            if close && (hovered || index == view.active) {
+                let close_fg =
+                    if view.hovered == Some(TabBarHover::Close(index)) { fg } else { dim_fg };
+                self.renderer.draw_string(
+                    Point::new(0, Column(columns - 1)),
+                    close_fg,
+                    background,
+                    "×".chars(),
+                    &size,
+                    &mut self.glyph_cache,
+                );
+            }
+        }
+
+        let plus_rect = view.geometry.new_tab;
+        let plus_background =
+            if view.hovered == Some(TabBarHover::NewTab) { hover_bg } else { bar_bg };
+        let padding_y = ((plus_rect.height - cell_height) / 2.).floor().max(0.);
+        let padding_x = ((plus_rect.width - cell_width) / 2.).floor().max(0.);
+        let size = SizeInfo::new_pane(
+            plus_rect,
+            self.window_height,
+            cell_width,
+            cell_height,
+            padding_x,
+            padding_y,
+            false,
+        );
+        self.renderer.resize(&size);
+        self.renderer.draw_string(
+            Point::new(0, Column(0)),
+            dim_fg,
+            plus_background,
+            "+".chars(),
+            &size,
+            &mut self.glyph_cache,
+        );
     }
 
     fn draw_inactive_pane<T: EventListener>(&mut self, pane: InactivePane<'_, T>, config: &UiConfig) {

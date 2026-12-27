@@ -23,7 +23,7 @@ use std::fmt::{self, Display, Formatter};
 #[cfg(target_os = "macos")]
 use {
     objc2::MainThreadMarker,
-    objc2_app_kit::{NSColorSpace, NSView},
+    objc2_app_kit::{NSColorSpace, NSView, NSWindow, NSWindowButton, NSWindowTabbingMode},
     winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS, WindowExtMacOS},
 };
 
@@ -199,6 +199,11 @@ impl Window {
         #[cfg(target_os = "macos")]
         use_srgb_color_space(&window);
 
+        #[cfg(target_os = "macos")]
+        if config.window.titlebar_tabs {
+            disallow_native_tabs(&window);
+        }
+
         let scale_factor = window.scale_factor();
         log::info!("Window scale factor: {scale_factor}");
         let is_x11 = matches!(window.window_handle().unwrap().as_raw(), RawWindowHandle::Xlib(_));
@@ -338,6 +343,13 @@ impl Window {
     ) -> WindowAttributes {
         let mut window =
             WinitWindow::default_attributes().with_option_as_alt(window_config.option_as_alt());
+
+        if window_config.titlebar_tabs && window_config.decorations != Decorations::None {
+            return window
+                .with_title_hidden(true)
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true);
+        }
 
         if let Some(tabbing_id) = tabbing_id {
             window = window.with_tabbing_identifier(tabbing_id);
@@ -512,6 +524,85 @@ impl Window {
     #[cfg(target_os = "macos")]
     pub fn tabbing_id(&self) -> String {
         self.window.tabbing_identifier()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ns_window(&self) -> Option<objc2::rc::Retained<NSWindow>> {
+        let view = match self.raw_window_handle() {
+            RawWindowHandle::AppKit(handle) => {
+                MainThreadMarker::new()?;
+                unsafe { handle.ns_view.cast::<NSView>().as_ref() }
+            },
+            _ => return None,
+        };
+        view.window()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn titlebar_metrics(&self) -> Option<(f32, f32)> {
+        let window = self.ns_window()?;
+        let frame = window.frame();
+        let layout = window.contentLayoutRect();
+        let height = (frame.size.height - layout.size.height).max(0.);
+        let buttons_end = window
+            .standardWindowButton(NSWindowButton::ZoomButton)
+            .filter(|button| !button.isHidden())
+            .map(|button| {
+                let rect = button.frame();
+                rect.origin.x + rect.size.width
+            })
+            .unwrap_or(0.);
+        let scale = self.scale_factor;
+        Some(((height * scale) as f32, (buttons_end * scale) as f32))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn titlebar_metrics(&self) -> Option<(f32, f32)> {
+        None
+    }
+
+    pub fn drag_window(&self) {
+        let _ = self.window.drag_window();
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.window.simple_fullscreen() {
+            return true;
+        }
+        self.window.fullscreen().is_some()
+    }
+
+    pub fn titlebar_double_click(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_foundation::{NSString, NSUserDefaults};
+            let defaults = NSUserDefaults::standardUserDefaults();
+            let action = defaults.stringForKey(&NSString::from_str("AppleActionOnDoubleClick"));
+            match action.map(|action| action.to_string()).as_deref() {
+                Some("None") => (),
+                Some("Minimize") => self.window.set_minimized(true),
+                _ => self.toggle_maximized(),
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        self.toggle_maximized();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn disallow_native_tabs(window: &WinitWindow) {
+    let view = match window.window_handle().unwrap().as_raw() {
+        RawWindowHandle::AppKit(handle) => {
+            assert!(MainThreadMarker::new().is_some());
+            unsafe { handle.ns_view.cast::<NSView>().as_ref() }
+        },
+        _ => return,
+    };
+
+    if let Some(ns_window) = view.window() {
+        ns_window.setTabbingMode(NSWindowTabbingMode::Disallowed);
     }
 }
 
