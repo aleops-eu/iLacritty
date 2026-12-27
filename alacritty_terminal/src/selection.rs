@@ -317,10 +317,51 @@ impl Selection {
     }
 
     fn range_lines<T>(term: &Term<T>, start: Point, end: Point) -> SelectionRange {
-        let start = term.line_search_left(start);
-        let end = term.line_search_right(end);
+        let mut start = term.line_search_left(start);
+        let mut end = term.line_search_right(end);
+
+        if let Some(indent) = Self::common_indent(term, start.line, end.line) {
+            start.column = indent;
+            end.column = Self::last_occupied(term, end.line).unwrap_or(end.column);
+            if end.line == start.line && end.column < start.column {
+                end.column = start.column;
+            }
+        }
 
         SelectionRange { start, end, is_block: false }
+    }
+
+    fn is_blank(cell: &Cell) -> bool {
+        (cell.c == ' ' || cell.c == '\t')
+            && !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+    }
+
+    fn first_occupied<T>(term: &Term<T>, line: Line) -> Option<Column> {
+        let row = &term.grid()[line];
+        (0..term.columns()).map(Column).find(|&column| !Self::is_blank(&row[column]))
+    }
+
+    fn last_occupied<T>(term: &Term<T>, line: Line) -> Option<Column> {
+        let row = &term.grid()[line];
+        (0..term.columns()).rev().map(Column).find(|&column| !Self::is_blank(&row[column]))
+    }
+
+    /// Smallest indentation of the non-blank logical lines between `start` and `end`.
+    pub(crate) fn common_indent<T>(term: &Term<T>, start: Line, end: Line) -> Option<Column> {
+        let last_column = term.last_column();
+        let mut indent: Option<Column> = None;
+        let mut line = start;
+        while line <= end {
+            let continues = line > start
+                && term.grid()[line - 1i32][last_column].flags.contains(Flags::WRAPLINE);
+            if !continues {
+                if let Some(column) = Self::first_occupied(term, line) {
+                    indent = Some(indent.map_or(column, |indent| indent.min(column)));
+                }
+            }
+            line += 1;
+        }
+        indent
     }
 
     fn range_simple(

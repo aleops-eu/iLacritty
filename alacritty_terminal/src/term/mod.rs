@@ -544,7 +544,27 @@ impl<T> Term<T> {
                 res += self.line_to_string(end.line, start.column..end.column, true).trim_end();
             },
             Some(Selection { ty: SelectionType::Lines, .. }) => {
-                res = self.bounds_to_string(start, end) + "\n";
+                let indent = start.column;
+                let last_column = self.last_column();
+                let mut line = start.line;
+                while line <= end.line {
+                    let continues = line > start.line
+                        && self.grid[line - 1i32][last_column].flags.contains(Flags::WRAPLINE);
+                    let from = if continues { Column(0) } else { indent };
+                    let segment = self.line_to_string(line, from..last_column, line == end.line);
+                    match segment.strip_suffix('\n') {
+                        Some(text) => {
+                            res += text.trim_end();
+                            res.push('\n');
+                        },
+                        None if line == end.line => res += segment.trim_end(),
+                        None => res += &segment,
+                    }
+                    line += 1;
+                }
+                if !res.ends_with('\n') {
+                    res += "\n";
+                }
             },
             _ => {
                 res = self.bounds_to_string(start, end);
@@ -2687,6 +2707,27 @@ mod tests {
             Side::Left,
         ));
         assert_eq!(term.selection_to_string(), Some(String::from("\"aa\"a\n")));
+    }
+
+    #[test]
+    fn line_selection_trims_indent_and_trailing_space() {
+        let size = TermSize::new(10, 3);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let grid = term.grid_mut();
+        for (line, text) in ["  ab cd   ", "    ef    ", "  gh      "].iter().enumerate() {
+            for (column, c) in text.chars().enumerate() {
+                grid[Line(line as i32)][Column(column)].c = c;
+            }
+        }
+
+        let mut selection =
+            Selection::new(SelectionType::Lines, Point::new(Line(0), Column(4)), Side::Left);
+        term.selection = Some(selection.clone());
+        assert_eq!(term.selection_to_string(), Some(String::from("ab cd\n")));
+
+        selection.update(Point::new(Line(2), Column(1)), Side::Right);
+        term.selection = Some(selection);
+        assert_eq!(term.selection_to_string(), Some(String::from("ab cd\n  ef\ngh\n")));
     }
 
     #[test]
