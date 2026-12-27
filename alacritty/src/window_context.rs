@@ -641,6 +641,29 @@ impl WindowContext {
                     },
                     _ => self.active,
                 },
+                WinitEvent::WindowEvent { event: WindowEvent::MouseWheel { .. }, .. } => {
+                    match self.hovered_inactive_pane() {
+                        Some((index, rect)) => {
+                            let position = self.cursor_window_position;
+                            let saved = (self.mouse.x, self.mouse.y);
+                            self.mouse.x = (position.x as f32 - rect.x).max(0.) as usize;
+                            self.mouse.y = (position.y as f32 - rect.y).max(0.) as usize;
+                            self.process_event(
+                                index,
+                                #[cfg(target_os = "macos")]
+                                event_loop,
+                                event_proxy,
+                                clipboard,
+                                scheduler,
+                                event,
+                            );
+                            (self.mouse.x, self.mouse.y) = saved;
+                            self.dirty = true;
+                            continue;
+                        },
+                        None => self.active,
+                    }
+                },
                 _ => self.active,
             };
 
@@ -916,6 +939,22 @@ impl WindowContext {
         };
 
         Some(WinitEvent::WindowEvent { window_id, event: window_event })
+    }
+
+    fn hovered_inactive_pane(&self) -> Option<(usize, PaneRect)> {
+        if !self.display.multi_pane {
+            return None;
+        }
+        let position = self.cursor_window_position;
+        let active_id = self.panes[self.active].id;
+        let (pane_id, rect) = self
+            .pane_rects
+            .iter()
+            .find(|(_, rect)| rect.contains(position.x as f32, position.y as f32))?;
+        if *pane_id == active_id {
+            return None;
+        }
+        Some((self.pane_index(*pane_id)?, *rect))
     }
 
     fn request_update(&mut self) {
