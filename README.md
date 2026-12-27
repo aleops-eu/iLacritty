@@ -24,7 +24,7 @@ iLacritty is not affiliated with or endorsed by the Alacritty project.
 | Working directory | New window inherits cwd | Separate options for splits and tabs |
 | Mouse wheel | Scrolls the terminal | Scrolls the pane under the cursor, focus stays where it was |
 | Line selection | Copies leading and trailing spaces | Copies from the first to the last character, shared indent removed |
-| Build | Unsigned DMG | Universal (Apple Silicon + Intel), signed and notarized |
+| Build | Unsigned DMG | Separate Apple Silicon and Intel builds, stripped, signed and notarized |
 
 ### Split panes
 
@@ -89,15 +89,18 @@ tab_inherit_working_directory = true     # false: new tabs start in general.work
 
 ## Install
 
-Download `iLacritty.dmg` from the
-[releases page](https://github.com/aleops-eu/iLacritty/releases/latest) and drag iLacritty to
+Download the DMG for your Mac from the
+[releases page](https://github.com/aleops-eu/iLacritty/releases/latest):
+`iLacritty-arm64.dmg` for Apple Silicon, `iLacritty-x86_64.dmg` for Intel. Drag iLacritty to
 Applications. It can be installed next to Alacritty.
 
 ## Build
 
 ```sh
-make app            # target/release/osx/iLacritty.app
-make app-universal  # arm64 + x86_64
+make app            # target/release/osx/iLacritty.app for this Mac
+make app-arm64      # Apple Silicon
+make app-x86_64     # Intel
+make app-universal  # both in one app
 ```
 
 Every push to `master` is built, signed and notarized by GitHub Actions. To release, bump

@@ -41,9 +41,17 @@ $(TARGET)-universal:
 	MACOSX_DEPLOYMENT_TARGET="10.12" cargo build --release --target=x86_64-apple-darwin
 	MACOSX_DEPLOYMENT_TARGET="10.12" cargo build --release --target=aarch64-apple-darwin
 	@lipo target/{x86_64,aarch64}-apple-darwin/release/$(TARGET) -create -output $(APP_BINARY)
+$(TARGET)-arm64:
+	MACOSX_DEPLOYMENT_TARGET="11.0" cargo build --release --target=aarch64-apple-darwin
+	@cp -fp target/aarch64-apple-darwin/release/$(TARGET) $(APP_BINARY)
+$(TARGET)-x86_64:
+	MACOSX_DEPLOYMENT_TARGET="10.12" cargo build --release --target=x86_64-apple-darwin
+	@cp -fp target/x86_64-apple-darwin/release/$(TARGET) $(APP_BINARY)
 
 app: $(APP_NAME)-native ## Create an iLacritty.app
 app-universal: $(APP_NAME)-universal ## Create a universal iLacritty.app
+app-arm64: $(APP_NAME)-arm64 ## Create an Apple Silicon iLacritty.app
+app-x86_64: $(APP_NAME)-x86_64 ## Create an Intel iLacritty.app
 $(APP_NAME)-%: $(TARGET)-%
 	@mkdir -p $(APP_BINARY_DIR)
 	@mkdir -p $(APP_EXTRAS_DIR)
@@ -58,6 +66,7 @@ $(APP_NAME)-%: $(TARGET)-%
 	@/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $$(cat ILACRITTY_VERSION)" "$(APP_DIR)/$(APP_NAME)/Contents/Info.plist"
 	@/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $$(cat ILACRITTY_VERSION)" "$(APP_DIR)/$(APP_NAME)/Contents/Info.plist"
 	@cp -fp $(APP_BINARY) $(APP_BINARY_DIR)
+	@strip $(APP_BINARY_DIR)/$(TARGET)
 	@cp -fp $(COMPLETIONS) $(APP_COMPLETIONS_DIR)
 	@touch -r "$(APP_BINARY)" "$(APP_DIR)/$(APP_NAME)"
 	@codesign --remove-signature "$(APP_DIR)/$(APP_NAME)"

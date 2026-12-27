@@ -36,9 +36,6 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
-      - name: Build universal app
-        run: make app-universal
-
       - name: Signing keychain
         id: keychain
         env:
@@ -68,36 +65,43 @@ jobs:
           rm "$RUNNER_TEMP/asc.p8"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Sign and notarize app
-        if: steps.keychain.outputs.signed == 'true'
+      - name: Build, sign and package
+        env:
+          SIGNED: ${{ steps.keychain.outputs.signed }}
         run: |
-          app=target/release/osx/iLacritty.app
-          codesign --force --deep --options runtime --timestamp -s "Developer ID Application: ALeOps (J33Z27T8GK)" "$app"
-          codesign --verify --strict --verbose=2 "$app"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/app.zip" --keychain-profile notary --wait
-          xcrun stapler staple "$app"
-
-      - name: Disk image
-        run: |
-          rm -f target/release/osx/Applications target/release/osx/iLacritty.dmg
-          ln -s /Applications target/release/osx/Applications
-          hdiutil create target/release/osx/iLacritty.dmg -volname iLacritty -fs HFS+ \
-            -srcfolder target/release/osx -ov -format UDZO
-
-      - name: Sign and notarize disk image
-        if: steps.keychain.outputs.signed == 'true'
-        run: |
-          dmg=target/release/osx/iLacritty.dmg
-          codesign --force --timestamp -s "Developer ID Application: ALeOps (J33Z27T8GK)" "$dmg"
-          xcrun notarytool submit "$dmg" --keychain-profile notary --wait
-          xcrun stapler staple "$dmg"
-          spctl -a -t open --context context:primary-signature -vv "$dmg"
+          identity="Developer ID Application: ALeOps (J33Z27T8GK)"
+          mkdir -p dist
+          for arch in arm64 x86_64; do
+            rm -rf target/release/osx
+            make "app-$arch"
+            app=target/release/osx/iLacritty.app
+            lipo -archs "$app/Contents/MacOS/alacritty"
+            if [ "$SIGNED" = "true" ]; then
+              codesign --force --deep --options runtime --timestamp -s "$identity" "$app"
+              codesign --verify --strict --verbose=2 "$app"
+              ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
+              xcrun notarytool submit "$RUNNER_TEMP/app.zip" --keychain-profile notary --wait
+              xcrun stapler staple "$app"
+            fi
+            stage="$RUNNER_TEMP/stage-$arch"
+            rm -rf "$stage" && mkdir -p "$stage"
+            cp -R "$app" "$stage/"
+            ln -s /Applications "$stage/Applications"
+            dmg="dist/iLacritty-$arch.dmg"
+            hdiutil create "$dmg" -volname iLacritty -fs HFS+ -srcfolder "$stage" -ov -format UDZO
+            if [ "$SIGNED" = "true" ]; then
+              codesign --force --timestamp -s "$identity" "$dmg"
+              xcrun notarytool submit "$dmg" --keychain-profile notary --wait
+              xcrun stapler staple "$dmg"
+              spctl -a -t open --context context:primary-signature -vv "$dmg"
+            fi
+          done
+          ls -l dist
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.keychain.outputs.signed == 'true' && 'iLacritty-signed' || 'iLacritty-unsigned' }}
-          path: target/release/osx/iLacritty.dmg
+          path: dist/*.dmg
 
       - name: Clean up keychain
         if: always()

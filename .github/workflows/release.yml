@@ -65,5 +65,5 @@ jobs:
 
       - name: Publish
         run: |
-          gh release create "$TAG" dist/iLacritty.dmg --verify-tag \
+          gh release create "$TAG" dist/*.dmg --verify-tag \
             --title "iLacritty $TAG" --generate-notes
