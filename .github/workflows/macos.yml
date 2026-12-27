@@ -2,13 +2,12 @@ name: macOS
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,10 +49,6 @@ jobs:
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
         run: |
           if [ -z "$P12_BASE64" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8_BASE64" ]; then
-            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-              echo "::error::signing secrets are required for a release"
-              exit 1
-            fi
             echo "::warning::signing secrets missing, the app stays ad-hoc signed"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -101,16 +96,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: iLacritty
+          name: ${{ steps.keychain.outputs.signed == 'true' && 'iLacritty-signed' || 'iLacritty-unsigned' }}
           path: target/release/osx/iLacritty.dmg
-
-      - name: Release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" target/release/osx/iLacritty.dmg \
-            --title "iLacritty $GITHUB_REF_NAME" --generate-notes
 
       - name: Clean up keychain
         if: always()

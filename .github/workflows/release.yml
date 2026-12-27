@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Find signed master build for the tag
+        id: build
+        run: |
+          sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          if ! gh api "repos/$GH_REPO/compare/master...$sha" --jq .status | grep -qE '^(identical|behind)$'; then
+            echo "::error::tag $TAG ($sha) is not on master"
+            exit 1
+          fi
+          echo "Tag $TAG -> $sha"
+          for attempt in $(seq 1 80); do
+            runs=$(gh run list --workflow macos.yml --branch master --commit "$sha" \
+              --json databaseId,status,conclusion --limit 20)
+            run=$(echo "$runs" | jq -r '[.[] | select(.conclusion == "success")][0].databaseId // empty')
+            if [ -n "$run" ]; then
+              if gh api "repos/$GH_REPO/actions/runs/$run/artifacts" \
+                  --jq '.artifacts[].name' | grep -qx iLacritty-signed; then
+                echo "run=$run" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::error::master build $run for $sha has no signed DMG"
+              exit 1
+            fi
+            pending=$(echo "$runs" | jq '[.[] | select(.status != "completed")] | length')
+            if [ "$pending" = "0" ] && [ "$(echo "$runs" | jq length)" != "0" ]; then
+              echo "::error::master builds for $sha failed"
+              exit 1
+            fi
+            echo "Waiting for master build of $sha ($attempt)"
+            sleep 60
+          done
+          echo "::error::no successful master build for $sha"
+          exit 1
+
+      - name: Download DMG
+        run: gh run download "${{ steps.build.outputs.run }}" -n iLacritty-signed -D dist
+
+      - name: Publish
+        run: |
+          gh release create "$TAG" dist/iLacritty.dmg --verify-tag \
+            --title "iLacritty $TAG" --generate-notes
