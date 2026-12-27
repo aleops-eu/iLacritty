@@ -1,3 +1,5 @@
+<p align="center"><img width="160" alt="iLacritty" src="extra/logo/ilacritty/ilacritty.png"></p>
+
 # iLacritty
 
 iLacritty is a macOS-only fork of [Alacritty](https://github.com/alacritty/alacritty)
