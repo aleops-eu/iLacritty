@@ -759,6 +759,10 @@ impl Display {
         compute_cell_size(config, &glyph_cache.font_metrics())
     }
 
+    pub fn request_renderer_resize(&mut self) {
+        self.pending_renderer_update.get_or_insert(Default::default()).resize = true;
+    }
+
     /// Reset glyph cache.
     fn reset_glyph_cache(&mut self) {
         let cache = &mut self.glyph_cache;

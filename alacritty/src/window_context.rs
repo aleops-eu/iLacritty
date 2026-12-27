@@ -1092,6 +1092,7 @@ impl WindowContext {
         let size_info = self.display.size_info;
         self.display.damage_tracker.resize(size_info.screen_lines(), size_info.columns());
         self.display.damage_tracker.frame().mark_fully_damaged();
+        self.display.request_renderer_resize();
         self.display.highlighted_hint = None;
         self.display.vi_highlighted_hint = None;
         self.display.cursor_hidden = false;
