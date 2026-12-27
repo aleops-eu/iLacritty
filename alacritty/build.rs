@@ -6,10 +6,25 @@ use std::process::Command;
 use gl_generator::{Api, Fallbacks, GlobalGenerator, Profile, Registry};
 
 fn main() {
-    let mut version = String::from(env!("CARGO_PKG_VERSION"));
-    if let Some(commit_hash) = commit_hash() {
-        version = format!("{version} ({commit_hash})");
+    let version_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ILACRITTY_VERSION");
+    println!("cargo:rerun-if-changed={}", version_file.display());
+    println!("cargo:rerun-if-changed=build.rs");
+    let git_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.git");
+    println!("cargo:rerun-if-changed={}", git_dir.join("HEAD").display());
+    println!("cargo:rerun-if-changed={}", git_dir.join("packed-refs").display());
+    if let Some(head_ref) = std::fs::read_to_string(git_dir.join("HEAD"))
+        .ok()
+        .and_then(|head| head.strip_prefix("ref: ").map(|r| r.trim().to_owned()))
+    {
+        println!("cargo:rerun-if-changed={}", git_dir.join(head_ref).display());
     }
+    let ilacritty_version = std::fs::read_to_string(&version_file).unwrap();
+    let mut version =
+        format!("{} (Alacritty {}", ilacritty_version.trim(), env!("CARGO_PKG_VERSION"));
+    if let Some(commit_hash) = commit_hash() {
+        version = format!("{version}, {commit_hash}");
+    }
+    version.push(')');
     println!("cargo:rustc-env=VERSION={version}");
 
     let dest = env::var("OUT_DIR").unwrap();

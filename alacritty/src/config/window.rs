@@ -180,7 +180,7 @@ pub struct Identity {
 
 impl Default for Identity {
     fn default() -> Self {
-        Self { title: DEFAULT_NAME.into(), class: Default::default() }
+        Self { title: "iLacritty".into(), class: Default::default() }
     }
 }
 
