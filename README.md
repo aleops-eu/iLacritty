@@ -1,21 +1,53 @@
 <p align="center"><img width="160" alt="iLacritty" src="extra/logo/ilacritty/ilacritty.png"></p>
 
-# iLacritty
+<h1 align="center">iLacritty</h1>
 
-iLacritty is a macOS-only fork of [Alacritty](https://github.com/alacritty/alacritty)
-that adds split panes and its own tab bar in the window titlebar, so it can be
-used without tmux or the native macOS tabs.
+<p align="center">
+A macOS build of <a href="https://github.com/alacritty/alacritty">Alacritty</a> with split panes and its own tab bar in the titlebar.<br>
+Same config file, same GPU renderer, no tmux needed.
+</p>
 
-It is not affiliated with or endorsed by the Alacritty project.
+<p align="center"><img alt="iLacritty demo" src="docs/demo.gif" width="900"></p>
 
-## Features
+<p align="center"><a href="docs/demo.mp4">Full-resolution video</a> ·
+<a href="https://github.com/aleops-eu/iLacritty/releases/latest">Download</a></p>
 
-- Split panes, each with its own shell, resizable with the keyboard or by
-  dragging the divider, with zoom of a single pane.
-- Tabs drawn by iLacritty in the titlebar row next to the window buttons. Each
-  tab keeps its own pane layout.
-- Everything else is plain Alacritty: same configuration file
-  (`~/.config/alacritty/alacritty.toml`), same OpenGL renderer and performance.
+iLacritty is not affiliated with or endorsed by the Alacritty project.
+
+## What iLacritty adds to Alacritty
+
+| | Alacritty | iLacritty |
+| --- | --- | --- |
+| Split panes | – (needs tmux/zellij) | Built in: split right/down, keyboard and mouse resize, zoom |
+| Tabs | Native macOS tabs | Own tab bar in the titlebar row, next to the window buttons |
+| Tabs and panes | – | Every tab has its own pane layout |
+| Working directory | New window inherits cwd | Separate options for splits and tabs |
+| Mouse wheel | Scrolls the terminal | Scrolls the pane under the cursor, focus stays where it was |
+| Line selection | Copies leading and trailing spaces | Copies from the first to the last character, shared indent removed |
+| Build | Unsigned DMG | Universal (Apple Silicon + Intel), signed and notarized |
+
+### Split panes
+
+- Each pane runs its own shell and starts in the directory of the pane it was split from.
+- Inactive panes are slightly dimmed; dividers can be dragged with the mouse.
+- `Cmd+Shift+Enter` zooms a pane to the whole tab; the tab shows `⤢` while other panes are hidden.
+- Clicking an inactive pane focuses it without sending the click to the program inside.
+- Focus in/out reports go to the right pane, so editors and TUIs see focus changes per pane.
+
+### Titlebar tabs
+
+- The macOS titlebar becomes transparent and iLacritty draws the tabs itself: no grey tab strip,
+  one row with the window buttons and tabs.
+- Hover a tab to get `×`, middle-click closes a tab, `+` opens a new one.
+- The empty part of the bar drags the window; double-click zooms or minimizes it according to the
+  system setting.
+- Tab labels follow the title of the focused pane and use a smaller font than the terminal.
+
+### Selection
+
+Shift-click selection works over programs that capture the mouse, like Claude Code or vim. Line
+selections (triple-click, or Shift+double-click in mouse-capturing programs) skip the padding such
+programs draw around text, so copied lines have no leading or trailing spaces.
 
 ## Key bindings
 
@@ -23,40 +55,43 @@ It is not affiliated with or endorsed by the Alacritty project.
 | --- | --- |
 | `Cmd+D` / `Cmd+Shift+D` | Split right / down |
 | `Cmd+[` / `Cmd+]` | Previous / next pane |
-| `Cmd+Option+Arrows` | Focus pane in that direction |
-| `Cmd+Control+Arrows` | Resize pane |
-| `Cmd+Control+=` | Equalize panes |
-| `Cmd+Shift+Enter` | Zoom pane (a `⤢` mark shows on the tab while other panes are hidden) |
+| `Cmd+Option+Arrows` | Focus the pane in that direction |
+| `Cmd+Control+Arrows` | Resize the pane |
+| `Cmd+Control+=` | Make all panes equal |
+| `Cmd+Shift+Enter` | Zoom the pane |
 | `Cmd+T` | New tab |
 | `Cmd+Shift+[` / `Cmd+Shift+]` | Previous / next tab |
-| `Cmd+1` … `Cmd+9` | Select tab |
+| `Cmd+1` … `Cmd+9` | Go to tab |
+| `Cmd+W` or `exit` | Close the pane; the last pane closes the tab |
 
-The new actions can be bound like any other Alacritty action: `SplitRight`,
-`SplitDown`, `SplitLeft`, `SplitUp`, `FocusNextPane`, `FocusPreviousPane`,
-`FocusPaneLeft/Right/Up/Down`, `ResizePaneLeft/Right/Up/Down`, `EqualizePanes`,
-`TogglePaneZoom`.
+The new actions can be bound like any other Alacritty action: `SplitRight`, `SplitDown`,
+`SplitLeft`, `SplitUp`, `FocusNextPane`, `FocusPreviousPane`, `FocusPaneLeft`, `FocusPaneRight`,
+`FocusPaneUp`, `FocusPaneDown`, `ResizePaneLeft`, `ResizePaneRight`, `ResizePaneUp`,
+`ResizePaneDown`, `EqualizePanes`, `TogglePaneZoom`.
 
 ## Configuration
 
+iLacritty reads the regular `~/.config/alacritty/alacritty.toml`. Options it adds:
+
 ```toml
 [window]
-titlebar_tabs = true            # draw tabs in the titlebar
+titlebar_tabs = true            # draw tabs in the titlebar (off by default)
 titlebar_tabs_font_size = 12    # default: 80% of font.size
 
 [panes]
-unfocused_opacity = 0.85
-unfocused_fill = "#000000"      # default: background color
-divider_color = "#444444"
+unfocused_opacity = 0.85        # how much inactive panes are dimmed
+unfocused_fill = "#000000"      # dimming color, default: background
+divider_color = "#444444"       # default: foreground at 25%
 divider_width = 1
-split_inherit_working_directory = true
-tab_inherit_working_directory = true
+split_inherit_working_directory = true   # new split starts in the current pane's directory
+tab_inherit_working_directory = true     # false: new tabs start in general.working_directory
 ```
 
 ## Install
 
 Download `iLacritty.dmg` from the
-[releases page](https://github.com/aleops-eu/iLacritty/releases) and drag
-iLacritty to Applications. Releases are signed and notarized.
+[releases page](https://github.com/aleops-eu/iLacritty/releases/latest) and drag iLacritty to
+Applications. It can be installed next to Alacritty.
 
 ## Build
 
@@ -65,9 +100,11 @@ make app            # target/release/osx/iLacritty.app
 make app-universal  # arm64 + x86_64
 ```
 
+Every push to `master` is built, signed and notarized by GitHub Actions. Pushing a `v*` tag
+publishes the DMG of that commit's `master` build as a release.
+
 ## License
 
-iLacritty is distributed under the same terms as Alacritty: the `alacritty`
-crate under the [Apache License 2.0](LICENSE-APACHE), the library crates under
-Apache 2.0 or [MIT](LICENSE-MIT). Original code © the Alacritty contributors;
-changes in this fork are listed in the git history.
+iLacritty is distributed under the same terms as Alacritty: the `alacritty` crate under the
+[Apache License 2.0](LICENSE-APACHE), the library crates under Apache 2.0 or [MIT](LICENSE-MIT).
+Original code © the Alacritty contributors; changes in this fork are in the git history.
