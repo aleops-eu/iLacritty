@@ -61,6 +61,8 @@ pub struct WindowConfig {
 
     pub titlebar_tabs: bool,
 
+    pub titlebar_tabs_font_size: Option<f32>,
+
     /// Initial dimensions.
     dimensions: Dimensions,
 
@@ -80,6 +82,7 @@ impl Default for WindowConfig {
             padding: Default::default(),
             padding_top: Default::default(),
             titlebar_tabs: Default::default(),
+            titlebar_tabs_font_size: Default::default(),
             opacity: Default::default(),
             position: Default::default(),
             identity: Default::default(),

@@ -400,6 +400,7 @@ impl DisplayUpdate {
 }
 
 pub struct TabBarView {
+    pub zoomed: Vec<bool>,
     pub height: f32,
     pub geometry: TabBarGeometry,
     pub titles: Vec<String>,
@@ -504,6 +505,8 @@ pub struct Display {
     context: ManuallyDrop<PossiblyCurrentContext>,
 
     glyph_cache: GlyphCache,
+    tab_glyph_cache: GlyphCache,
+    tab_cell: (f32, f32),
     meter: Meter,
 }
 
@@ -526,6 +529,10 @@ impl Display {
 
         let metrics = glyph_cache.font_metrics();
         let (cell_width, cell_height) = compute_cell_size(config, &metrics);
+
+        let tab_font = config.font.clone().with_size(tab_font_size(config, scale_factor));
+        let mut tab_glyph_cache = GlyphCache::new(Rasterizer::new()?, &tab_font)?;
+        let tab_cell = compute_cell_size(config, &tab_glyph_cache.font_metrics());
 
         // Resize the window to account for the user configured size.
         if let Some(dimensions) = config.window.dimensions() {
@@ -550,6 +557,7 @@ impl Display {
         debug!("Filling glyph cache with common glyphs");
         renderer.with_loader(|mut api| {
             glyph_cache.reset_glyph_cache(&mut api);
+            tab_glyph_cache.reload_without_clearing(&mut api);
         });
 
         let padding = config.window.padding(window.scale_factor as f32);
@@ -633,6 +641,8 @@ impl Display {
             raw_window_handle,
             damage_tracker,
             glyph_cache,
+            tab_glyph_cache,
+            tab_cell,
             hint_state,
             size_info,
             font_size,
@@ -752,8 +762,10 @@ impl Display {
     /// Reset glyph cache.
     fn reset_glyph_cache(&mut self) {
         let cache = &mut self.glyph_cache;
+        let tab_cache = &mut self.tab_glyph_cache;
         self.renderer.with_loader(|mut api| {
             cache.reset_glyph_cache(&mut api);
+            tab_cache.reload_without_clearing(&mut api);
         });
     }
 
@@ -784,6 +796,10 @@ impl Display {
         // Update font size and cell dimensions.
         if let Some(font) = pending_update.font() {
             let cell_dimensions = Self::update_font_size(&mut self.glyph_cache, config, font);
+
+            let scale_factor = self.window.scale_factor as f32;
+            let tab_font = font.clone().with_size(tab_font_size(config, scale_factor));
+            self.tab_cell = Self::update_font_size(&mut self.tab_glyph_cache, config, &tab_font);
             cell_width = cell_dimensions.0;
             cell_height = cell_dimensions.1;
 
@@ -1213,14 +1229,14 @@ impl Display {
         let line = mix(bg, fg, 0.16);
         let dim_fg = mix(fg, bg, 0.45);
 
-        let cell_width = self.size_info.cell_width();
-        let cell_height = self.size_info.cell_height();
+        let (cell_width, cell_height) = self.tab_cell;
+        let close_cell = self.size_info.cell_width();
         let metrics = self.glyph_cache.font_metrics();
         let window_size = SizeInfo::new(
             self.window_width,
             self.window_height,
-            cell_width,
-            cell_height,
+            self.size_info.cell_width(),
+            self.size_info.cell_height(),
             0.,
             0.,
             false,
@@ -1282,8 +1298,8 @@ impl Display {
         for (index, rect) in view.geometry.tabs.iter().enumerate() {
             let size = text_size(*rect);
             let columns = size.columns();
-            let close = show_close && view.geometry.close_button(index, cell_width).is_some();
-            let reserved = if close { 4 } else { 0 };
+            let close = show_close && view.geometry.close_button(index, close_cell).is_some();
+            let reserved = if close { (close_cell * 3. / cell_width).ceil() as usize } else { 0 };
             if columns <= reserved {
                 continue;
             }
@@ -1291,7 +1307,12 @@ impl Display {
             let background = tab_background(index);
             let foreground = if index == view.active { fg } else { dim_fg };
             let title = view.titles.get(index).map(String::as_str).unwrap_or_default();
-            let label = fit_label(title, columns - reserved);
+            let title = if view.zoomed.get(index).copied().unwrap_or(false) {
+                format!("⤢ {title}")
+            } else {
+                title.to_owned()
+            };
+            let label = fit_label(&title, columns - reserved);
             let label_width: usize = label.chars().map(|c| c.width().unwrap_or(0)).sum();
             let start = (columns.saturating_sub(label_width)) / 2;
             let start = start.min(columns - reserved - label_width.min(columns - reserved));
@@ -1303,7 +1324,7 @@ impl Display {
                 background,
                 label.chars(),
                 &size,
-                &mut self.glyph_cache,
+                &mut self.tab_glyph_cache,
             );
 
             let hovered = matches!(
@@ -1319,7 +1340,7 @@ impl Display {
                     background,
                     "×".chars(),
                     &size,
-                    &mut self.glyph_cache,
+                    &mut self.tab_glyph_cache,
                 );
             }
         }
@@ -1345,7 +1366,7 @@ impl Display {
             plus_background,
             "+".chars(),
             &size,
-            &mut self.glyph_cache,
+            &mut self.tab_glyph_cache,
         );
     }
 
@@ -1956,6 +1977,14 @@ impl FrameTimer {
 ///
 /// This will return a tuple of the cell width and height.
 #[inline]
+fn tab_font_size(config: &UiConfig, scale_factor: f32) -> crossfont::Size {
+    let size = match config.window.titlebar_tabs_font_size {
+        Some(size) => crossfont::Size::new(size),
+        None => config.font.size().scale(0.8),
+    };
+    size.scale(scale_factor)
+}
+
 fn compute_cell_size(config: &UiConfig, metrics: &crossfont::Metrics) -> (f32, f32) {
     let offset_x = f64::from(config.font.offset.x);
     let offset_y = f64::from(config.font.offset.y);

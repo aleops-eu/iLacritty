@@ -490,7 +490,20 @@ impl WindowContext {
                         .unwrap_or_else(|| self.config.window.identity.title.clone())
                 })
                 .collect();
+            let zoomed = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(index, tab)| {
+                    if index == self.current_tab {
+                        self.zoomed && !self.layout.is_single()
+                    } else {
+                        tab.zoomed && !tab.layout.is_single()
+                    }
+                })
+                .collect();
             TabBarView {
+                zoomed,
                 height: self.tab_bar_height,
                 geometry: self.tab_bar_geometry(),
                 titles,

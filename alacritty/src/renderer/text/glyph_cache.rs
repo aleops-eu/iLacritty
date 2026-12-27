@@ -276,6 +276,11 @@ impl GlyphCache {
         self.load_common_glyphs(loader);
     }
 
+    pub fn reload_without_clearing<L: LoadGlyph>(&mut self, loader: &mut L) {
+        self.cache = Default::default();
+        self.load_common_glyphs(loader);
+    }
+
     /// Update the inner font size.
     ///
     /// NOTE: To reload the renderers's fonts [`Self::reset_glyph_cache`] should be called
