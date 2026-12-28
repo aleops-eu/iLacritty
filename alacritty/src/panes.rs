@@ -36,6 +36,8 @@ pub enum PaneAction {
     SelectTab(usize),
     LastTab,
     CloseTab(usize),
+    MoveTabLeft,
+    MoveTabRight,
 }
 
 pub struct TabBarGeometry {
@@ -63,6 +65,16 @@ impl TabBarGeometry {
         let size = (cell_width * 3.).round();
         (tab.width > size * 2.)
             .then(|| PaneRect::new(tab.x + tab.width - size, tab.y, size, tab.height))
+    }
+
+    pub fn tab_index_at(&self, x: f32) -> Option<usize> {
+        let last = self.tabs.len().checked_sub(1)?;
+        Some(
+            self.tabs
+                .iter()
+                .position(|tab| x < tab.x + tab.width)
+                .unwrap_or(last),
+        )
     }
 
     pub fn hit(&self, x: f32, y: f32, cell_width: f32) -> Option<TabBarHover> {
@@ -528,6 +540,15 @@ mod tests {
         assert_eq!(panes[0].1.width, 333.);
         assert_eq!(panes[1].1.width, 332.);
         assert_eq!(panes[2].1.width, 332.);
+    }
+
+    #[test]
+    fn tab_index_at() {
+        let geometry = TabBarGeometry::new(1000., 56., 140., 3, 20.);
+        assert_eq!(geometry.tab_index_at(0.), Some(0));
+        assert_eq!(geometry.tab_index_at(140. + 265.), Some(0));
+        assert_eq!(geometry.tab_index_at(140. + 266.), Some(1));
+        assert_eq!(geometry.tab_index_at(999.), Some(2));
     }
 
     #[test]

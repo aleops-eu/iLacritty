@@ -217,6 +217,12 @@ pub enum Action {
     /// Select the last tab.
     SelectLastTab,
 
+    /// Move the current tab one position to the left.
+    MoveTabLeft,
+
+    /// Move the current tab one position to the right.
+    MoveTabRight,
+
     /// Create a new Alacritty window.
     CreateNewWindow,
 
@@ -619,6 +625,8 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "[",    ModifiersState::SUPER | ModifiersState::SHIFT;                 Action::SelectPreviousTab;
         "}",    ModifiersState::SUPER | ModifiersState::SHIFT;                 Action::SelectNextTab;
         "{",    ModifiersState::SUPER | ModifiersState::SHIFT;                 Action::SelectPreviousTab;
+        "]",    ModifiersState::SUPER | ModifiersState::SHIFT | ModifiersState::ALT; Action::MoveTabRight;
+        "[",    ModifiersState::SUPER | ModifiersState::SHIFT | ModifiersState::ALT; Action::MoveTabLeft;
         Tab,    ModifiersState::SUPER;                                         Action::SelectNextTab;
         Tab,    ModifiersState::SUPER | ModifiersState::SHIFT;                 Action::SelectPreviousTab;
         "1",    ModifiersState::SUPER;                                         Action::SelectTab1;

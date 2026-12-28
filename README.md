@@ -39,6 +39,7 @@ iLacritty is not affiliated with or endorsed by the Alacritty project.
 - The macOS titlebar becomes transparent and iLacritty draws the tabs itself: no grey tab strip,
   one row with the window buttons and tabs.
 - Hover a tab to get `×`, middle-click closes a tab, `+` opens a new one.
+- Drag a tab left or right to reorder tabs.
 - The empty part of the bar drags the window; double-click zooms or minimizes it according to the
   system setting.
 - Tab labels follow the title of the focused pane and use a smaller font than the terminal.
@@ -62,6 +63,7 @@ programs draw around text, so copied lines have no leading or trailing spaces.
 | `Cmd+T` | New tab |
 | `Cmd+Shift+[` / `Cmd+Shift+]` | Previous / next tab |
 | `Cmd+1` … `Cmd+9` | Go to tab |
+| `Cmd+Shift+Option+[` / `Cmd+Shift+Option+]` | Move the tab left / right |
 | `Cmd+W` or `exit` | Close the pane; the last pane closes the tab |
 
 The new actions can be bound like any other Alacritty action: `SplitRight`, `SplitDown`,

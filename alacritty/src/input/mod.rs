@@ -439,6 +439,14 @@ impl<T: EventListener> Execute<T> for Action {
                 ctx.pane_action(PaneAction::PreviousTab)
             },
             #[cfg(target_os = "macos")]
+            Action::MoveTabLeft if ctx.config().window.titlebar_tabs => {
+                ctx.pane_action(PaneAction::MoveTabLeft)
+            },
+            #[cfg(target_os = "macos")]
+            Action::MoveTabRight if ctx.config().window.titlebar_tabs => {
+                ctx.pane_action(PaneAction::MoveTabRight)
+            },
+            #[cfg(target_os = "macos")]
             Action::SelectLastTab if ctx.config().window.titlebar_tabs => {
                 ctx.pane_action(PaneAction::LastTab)
             },

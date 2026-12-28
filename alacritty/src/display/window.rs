@@ -603,6 +603,7 @@ fn disallow_native_tabs(window: &WinitWindow) {
 
     if let Some(ns_window) = view.window() {
         ns_window.setTabbingMode(NSWindowTabbingMode::Disallowed);
+        ns_window.setMovable(false);
     }
 }
 

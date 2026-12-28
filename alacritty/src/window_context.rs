@@ -150,6 +150,7 @@ pub struct WindowContext {
     tab_hover: Option<TabBarHover>,
     in_tab_bar: bool,
     last_tab_bar_click: Option<Instant>,
+    tab_drag: bool,
     next_pane_id: PaneId,
     pane_rects: Vec<(PaneId, PaneRect)>,
     dividers: Vec<Divider>,
@@ -316,6 +317,7 @@ impl WindowContext {
             tab_hover: None,
             in_tab_bar: false,
             last_tab_bar_click: None,
+            tab_drag: false,
             next_pane_id: 1,
             pane_rects: Default::default(),
             dividers: Default::default(),
@@ -804,6 +806,15 @@ impl WindowContext {
                     return None;
                 }
 
+                if self.tab_drag {
+                    let target = self.tab_bar_geometry().tab_index_at(position.x as f32);
+                    if let Some(target) = target.filter(|&target| target != self.current_tab) {
+                        self.move_tab(self.current_tab, target);
+                        self.tab_hover = Some(TabBarHover::Tab(target));
+                    }
+                    return None;
+                }
+
                 let buttons_released = self.mouse.left_button_state == ElementState::Released
                     && self.mouse.right_button_state == ElementState::Released;
                 if self.config.window.titlebar_tabs && buttons_released {
@@ -866,8 +877,19 @@ impl WindowContext {
                     self.swallow_release = false;
                 }
 
+                if state == ElementState::Released && button == MouseButton::Left && self.tab_drag {
+                    self.tab_drag = false;
+                    self.swallow_release = false;
+                    return None;
+                }
+
                 if state == ElementState::Pressed && self.in_tab_bar {
                     self.swallow_release = true;
+                    if button == MouseButton::Left
+                        && matches!(self.tab_hover, Some(TabBarHover::Tab(_)))
+                    {
+                        self.tab_drag = true;
+                    }
                     let action = match (button, self.tab_hover) {
                         (MouseButton::Left, Some(TabBarHover::Tab(index)))
                             if index != self.current_tab =>
@@ -1041,6 +1063,30 @@ impl WindowContext {
         };
     }
 
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+
+        let current = self.current_tab;
+        self.current_tab = if current == from {
+            to
+        } else if from < current && to >= current {
+            current - 1
+        } else if from > current && to <= current {
+            current + 1
+        } else {
+            current
+        };
+
+        self.display.pending_update.dirty = true;
+        self.dirty = true;
+        self.request_update();
+    }
+
     fn switch_tab(&mut self, index: usize) {
         if index == self.current_tab || index >= self.tabs.len() {
             return;
@@ -1195,6 +1241,16 @@ impl WindowContext {
             },
             PaneAction::SelectTab(index) => self.switch_tab(index),
             PaneAction::LastTab => self.switch_tab(self.tabs.len() - 1),
+            PaneAction::MoveTabLeft => {
+                if let Some(target) = self.current_tab.checked_sub(1) {
+                    self.move_tab(self.current_tab, target);
+                }
+            },
+            PaneAction::MoveTabRight => {
+                if self.current_tab + 1 < self.tabs.len() {
+                    self.move_tab(self.current_tab, self.current_tab + 1);
+                }
+            },
             PaneAction::CloseTab(index) => {
                 let ids = if index == self.current_tab {
                     self.layout.order()
