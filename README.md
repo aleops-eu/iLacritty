@@ -23,7 +23,7 @@ iLacritty is not affiliated with or endorsed by the Alacritty project.
 | Tabs and panes | – | Every tab has its own pane layout |
 | Working directory | New window inherits cwd | Separate options for splits and tabs |
 | Mouse wheel | Scrolls the terminal | Scrolls the pane under the cursor, focus stays where it was |
-| Line selection | Copies leading and trailing spaces | Copies from the first to the last character, shared indent removed |
+| Line selection | Copies leading and trailing spaces and a final newline | Copies from the first to the last character, shared indent removed, no final newline |
 | Build | Unsigned DMG | Separate Apple Silicon and Intel builds, stripped, signed and notarized |
 
 ### Split panes
@@ -48,7 +48,7 @@ iLacritty is not affiliated with or endorsed by the Alacritty project.
 
 Shift-click selection works over programs that capture the mouse, like Claude Code or vim. Line
 selections (triple-click, or Shift+double-click in mouse-capturing programs) skip the padding such
-programs draw around text, so copied lines have no leading or trailing spaces.
+programs draw around text, so copied lines have no leading or trailing spaces and no final newline.
 
 ## Key bindings
 

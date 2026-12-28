@@ -562,8 +562,8 @@ impl<T> Term<T> {
                     }
                     line += 1;
                 }
-                if !res.ends_with('\n') {
-                    res += "\n";
+                while res.ends_with('\n') {
+                    res.pop();
                 }
             },
             _ => {
@@ -2706,7 +2706,7 @@ mod tests {
             Point { line: Line(0), column: Column(3) },
             Side::Left,
         ));
-        assert_eq!(term.selection_to_string(), Some(String::from("\"aa\"a\n")));
+        assert_eq!(term.selection_to_string(), Some(String::from("\"aa\"a")));
     }
 
     #[test]
@@ -2723,11 +2723,11 @@ mod tests {
         let mut selection =
             Selection::new(SelectionType::Lines, Point::new(Line(0), Column(4)), Side::Left);
         term.selection = Some(selection.clone());
-        assert_eq!(term.selection_to_string(), Some(String::from("ab cd\n")));
+        assert_eq!(term.selection_to_string(), Some(String::from("ab cd")));
 
         selection.update(Point::new(Line(2), Column(1)), Side::Right);
         term.selection = Some(selection);
-        assert_eq!(term.selection_to_string(), Some(String::from("ab cd\n  ef\ngh\n")));
+        assert_eq!(term.selection_to_string(), Some(String::from("ab cd\n  ef\ngh")));
     }
 
     #[test]
