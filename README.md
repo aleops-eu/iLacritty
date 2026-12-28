@@ -64,12 +64,16 @@ programs draw around text, so copied lines have no leading or trailing spaces.
 | `Cmd+Shift+[` / `Cmd+Shift+]` | Previous / next tab |
 | `Cmd+1` … `Cmd+9` | Go to tab |
 | `Cmd+Shift+Option+[` / `Cmd+Shift+Option+]` | Move the tab left / right |
-| `Cmd+W` or `exit` | Close the pane; the last pane closes the tab |
+| `Cmd+W` | Close the tab |
+| `Cmd+Shift+W` or `exit` | Close the pane; the last pane closes the tab |
+
+Closing a tab or pane asks for confirmation when something other than the shell is running in it.
 
 The new actions can be bound like any other Alacritty action: `SplitRight`, `SplitDown`,
 `SplitLeft`, `SplitUp`, `FocusNextPane`, `FocusPreviousPane`, `FocusPaneLeft`, `FocusPaneRight`,
 `FocusPaneUp`, `FocusPaneDown`, `ResizePaneLeft`, `ResizePaneRight`, `ResizePaneUp`,
-`ResizePaneDown`, `EqualizePanes`, `TogglePaneZoom`.
+`ResizePaneDown`, `EqualizePanes`, `TogglePaneZoom`, `ClosePane`, `CloseTab`, `MoveTabLeft`,
+`MoveTabRight`.
 
 ## Configuration
 

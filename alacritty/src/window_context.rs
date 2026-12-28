@@ -1063,6 +1063,23 @@ impl WindowContext {
         };
     }
 
+    #[cfg(target_os = "macos")]
+    fn confirm_close(&self, ids: &[PaneId], message: &str) -> bool {
+        let running = ids
+            .iter()
+            .filter_map(|id| self.panes.iter().find(|pane| pane.id == *id))
+            .find_map(running_process);
+        match running {
+            Some(process) => self.display.window.confirm_close(message, &process),
+            None => true,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn confirm_close(&self, _ids: &[PaneId], _message: &str) -> bool {
+        true
+    }
+
     fn move_tab(&mut self, from: usize, to: usize) {
         if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
             return;
@@ -1241,6 +1258,13 @@ impl WindowContext {
             },
             PaneAction::SelectTab(index) => self.switch_tab(index),
             PaneAction::LastTab => self.switch_tab(self.tabs.len() - 1),
+            PaneAction::ClosePane => {
+                if self.confirm_close(&[active_id], "Close this pane?") {
+                    self.display.window.hold = false;
+                    self.panes[self.active].terminal.lock().exit();
+                }
+                return;
+            },
             PaneAction::MoveTabLeft => {
                 if let Some(target) = self.current_tab.checked_sub(1) {
                     self.move_tab(self.current_tab, target);
@@ -1251,7 +1275,11 @@ impl WindowContext {
                     self.move_tab(self.current_tab, self.current_tab + 1);
                 }
             },
-            PaneAction::CloseTab(index) => {
+            PaneAction::CloseTab(_) | PaneAction::CloseCurrentTab => {
+                let index = match action {
+                    PaneAction::CloseTab(index) => index,
+                    _ => self.current_tab,
+                };
                 let ids = if index == self.current_tab {
                     self.layout.order()
                 } else {
@@ -1260,6 +1288,9 @@ impl WindowContext {
                         None => Vec::new(),
                     }
                 };
+                if !self.confirm_close(&ids, "Close this tab?") {
+                    return;
+                }
                 for pane_id in ids {
                     if let Some(pane) = self.panes.iter().find(|pane| pane.id == pane_id) {
                         pane.terminal.lock().exit();
@@ -1525,4 +1556,20 @@ impl WindowContext {
 
         self.resize_inactive_panes();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn running_process(pane: &Pane) -> Option<String> {
+    let group = unsafe { libc::tcgetpgrp(pane.master_fd) };
+    if group <= 0 || group as u32 == pane.shell_pid {
+        return None;
+    }
+
+    let mut buf = [0u8; 256];
+    let len = unsafe { libc::proc_name(group, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let name = match len {
+        1.. => String::from_utf8_lossy(&buf[..len as usize]).into_owned(),
+        _ => String::from("A process"),
+    };
+    Some(name)
 }

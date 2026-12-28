@@ -573,6 +573,24 @@ impl Window {
         self.window.fullscreen().is_some()
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn confirm_close(&self, message: &str, process: &str) -> bool {
+        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
+        use objc2_foundation::NSString;
+
+        let Some(mtm) = MainThreadMarker::new() else { return true };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(message));
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "\u{201c}{process}\u{201d} is still running and will be terminated."
+        )));
+        alert.addButtonWithTitle(&NSString::from_str("Close"));
+        let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        alert.runModal() == NSAlertFirstButtonReturn
+    }
+
     pub fn titlebar_double_click(&self) {
         #[cfg(target_os = "macos")]
         {

@@ -361,7 +361,18 @@ impl<T: EventListener> Execute<T> for Action {
             #[cfg(not(target_os = "macos"))]
             Action::Hide => ctx.window().set_visible(false),
             Action::Minimize => ctx.window().set_minimized(true),
-            Action::Quit => {
+            #[cfg(target_os = "macos")]
+            Action::CloseTab if ctx.config().window.titlebar_tabs => {
+                ctx.pane_action(PaneAction::CloseCurrentTab)
+            },
+            #[cfg(target_os = "macos")]
+            Action::ClosePane => ctx.pane_action(PaneAction::ClosePane),
+            #[cfg(not(target_os = "macos"))]
+            Action::ClosePane => {
+                ctx.window().hold = false;
+                ctx.terminal_mut().exit();
+            },
+            Action::Quit | Action::CloseTab => {
                 ctx.window().hold = false;
                 ctx.terminal_mut().exit();
             },

@@ -38,6 +38,8 @@ pub enum PaneAction {
     CloseTab(usize),
     MoveTabLeft,
     MoveTabRight,
+    CloseCurrentTab,
+    ClosePane,
 }
 
 pub struct TabBarGeometry {

@@ -217,6 +217,12 @@ pub enum Action {
     /// Select the last tab.
     SelectLastTab,
 
+    /// Close the current tab with all its panes.
+    CloseTab,
+
+    /// Close the focused pane.
+    ClosePane,
+
     /// Move the current tab one position to the left.
     MoveTabLeft,
 
@@ -654,7 +660,8 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "h",    ModifiersState::SUPER   | ModifiersState::ALT;                 Action::HideOtherApplications;
         "m",    ModifiersState::SUPER;                                         Action::Minimize;
         "q",    ModifiersState::SUPER;                                         Action::Quit;
-        "w",    ModifiersState::SUPER;                                         Action::Quit;
+        "w",    ModifiersState::SUPER;                                         Action::CloseTab;
+        "w",    ModifiersState::SUPER | ModifiersState::SHIFT;                 Action::ClosePane;
         "f",    ModifiersState::SUPER, ~BindingMode::SEARCH;                   Action::SearchForward;
         "b",    ModifiersState::SUPER, ~BindingMode::SEARCH;                   Action::SearchBackward;
         "d",    ModifiersState::SUPER;                                         Action::SplitRight;
